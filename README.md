@@ -49,6 +49,12 @@ python scripts/mcp_smoke.py          # scripted stdio MCP session (11 checks)
 cd app && npm install && npm run dev # UI in a browser with an in-memory mock
 ```
 
+## Search by meaning (optional)
+
+Keyword search (SQLite FTS5, bm25) is the default. `amem-mcp` can also rank by meaning with a small local embedding model: [model2vec potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) (30 MB, MIT, CPU only, no network at run time). Download its three files (`config.json`, `model.safetensors`, `tokenizer.json`) into `models/potion-base-8M/` inside the data folder, next to `memory.db`; or pass `--model <dir>`, or set `AMEM_MODEL`. Then `memory_search` takes `"mode": "keyword" | "meaning" | "hybrid"` (hybrid is reciprocal rank fusion of the two).
+
+Why keyword stays the default: on LoCoMo (1535 questions, recall@10) meaning-only scored 0.484 against 0.590 for keyword, and hybrid tied keyword (+0.3 points, 95% CI -1.6 to +2.4). On the author's own 487-note vault, hybrid found 1 of 10 hand-picked questions that keyword missed and ranked 1 more higher; the other 8 were unchanged. It helps most when you remember the idea but not the words.
+
 ## Benchmarks
 Recall@10 (share of the needed items found in the top 10). Brackets are 95% confidence intervals from a bootstrap over clusters (conversations, or blocks of 200 commits), and the last column counts clusters where the arm won/lost/tied. Raw scores: `results/`.
 

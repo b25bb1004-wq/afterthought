@@ -2,42 +2,44 @@
 
 ## r/ObsidianMD
 
-**Title:** Afterthought: local desktop app that learns which notes belong together (Windows, free, MIT)
+**Title:** I made a local app that learns which of your notes belong together from what you open (Windows, free, MIT)
 
 **Body:**
 
-You have a vault with hundreds of notes. Search works when you know what to type. But often you open one note and the related one sits three folders away with no wikilink between them.
+Search works when you know what to type. But often the note you need sits three folders away from the one you have open, with no wikilink between them.
 
-Afterthought is a local desktop app (Windows-first, Tauri v2) that imports your Obsidian folder, keeps your wikilinks, and learns new links from use. When you open a note, a side panel shows "Comes to mind" with activation bars and reasons like "Used together 4x with X" or "Linked from X." The same memory is shared with an MCP server so Claude Desktop, Claude Code, or Cursor can search, open, and link notes, and what the AI opens trains the same graph.
+Afterthought imports your vault (wikilinks become links) and then learns from use. Open two notes close together and the link between them grows; links you stop using fade over about a month. Open a note and the related ones show up under it as "Comes to mind", each with its reason in words: "used together 4x", "linked", "via X". Wrong suggestion? Dismiss it and it is not relearned.
 
-Honest numbers: Git co-change (4008 commits): learned links beat popularity by ~22 points recall@10. Search by meaning is optional: local embeddings (model2vec potion-base-8M, 30 MB, MIT, CPU, no network) with modes keyword (default), meaning, hybrid; memory_search takes a mode parameter. LoCoMo (1535 questions): meaning-only 0.484 vs keyword 0.590; hybrid ties keyword (+0.3, 95% CI -1.6 to +2.4). On author's 487-note vault hybrid fixed 1 of 10 questions keyword missed, improved 1 more, 8 unchanged. Keyword stays default.
+It also ships an MCP server, so Claude or Cursor can search and open the same notes. What the AI opens trains the same links as what you open.
 
-Local only: one SQLite file, full-text search, no network, no account. MIT license, free. Installer at releases (not code-signed, SmartScreen may warn). Or `amem-mcp.exe` alone for just the MCP server.
+Honest numbers: on 4008 commits of a real repo, learned links beat "most often used" by about 22 points recall@10. Optional search by meaning (a 30 MB local model) did not beat keyword search on LoCoMo, so keyword stays the default.
 
-Repo: https://github.com/b25bb1004-wq/afterthought
+Local only: one SQLite file, no network, no account. The installer is not code-signed yet, so SmartScreen may warn.
 
-Feedback welcome, especially from people who try it on a real vault and see where "Comes to mind" helps or misses.
+https://github.com/b25bb1004-wq/afterthought
+
+I would like to hear where "Comes to mind" helps on a real vault and where it misses.
 
 ---
 
 ## r/ClaudeAI
 
-**Title:** Afterthought: local MCP server that gives Claude a memory which learns from what you both open (Windows, MIT)
+**Title:** A local MCP memory for Claude that learns which notes go together from what you both open (Windows, MIT)
 
 **Body:**
 
-Claude forgets context between sessions. You can paste notes, but the connections between them stay in your head. Afterthought adds a local MCP server (`amem-mcp.exe`) that shares one memory between you and Claude. Tools: `memory_search`, `memory_open`, `memory_add`, `memory_link`, `memory_unlink` ("not related" removes the edge and blocks relearning).
+Afterthought is a local MCP server (`amem-mcp.exe`) that gives you and Claude one shared memory. Tools: `memory_search`, `memory_open`, `memory_add`, `memory_link`, `memory_unlink` (marks two notes as not related, so the link is not relearned).
 
-How it works: your notes (Obsidian or markdown folder) import as memories with wikilinks as edges weight 1. When two memories are open in the same 30-minute window (you or the AI), the edge grows by `w + 0.2(1-w)` saturating at 1. Edges fade `w * exp(-days/30)` so recent habits win. Spreading activation flows up to 3 hops, halving each step.
+How it learns: import an Obsidian or markdown folder; wikilinks become links. Two notes opened within 30 minutes of each other (by you or by Claude) strengthen their link by `w += 0.2(1 - w)`. Learned links fade as `exp(-days/30)`. Opening a note spreads activation up to 3 hops (personalised PageRank), and the results come back with reasons like "used together 4x".
 
-Benchmarks: Git co-change (4008 commits): learned links beat "most often changed" by ~22 points recall@10. Search by meaning is optional: local embeddings (model2vec potion-base-8M, 30 MB, MIT, CPU, no network) with modes keyword (default), meaning, hybrid; memory_search takes a mode parameter. LoCoMo (1535 questions): keyword 59.0 recall@10; meaning-only 0.484, hybrid ties keyword (+0.3, 95% CI -1.6 to +2.4). On author's 487-note vault hybrid fixed 1 of 10 questions keyword missed, improved 1 more, 8 unchanged. Keyword stays default.
+Benchmarks: on 4008 commits of a real repo, learned links beat "most often changed" by about 22 points recall@10. Search by meaning is optional (model2vec potion-base-8M, 30 MB, CPU, no network): on LoCoMo (1535 questions, recall@10) meaning-only scored 0.484 against 0.590 for keyword, and hybrid tied keyword. So keyword is the default and `"mode": "hybrid"` is there when you want it.
 
-Windows-first, Tauri v2 desktop app included if you want a UI. One SQLite file, no network, no account. MIT license, free. Connect Claude Code with:
+One SQLite file, no network, no account. A small desktop app is included if you want to read notes yourself. Connect Claude Code:
 
 ```
-claude mcp add active-memory -- "%LOCALAPPDATA%\Afterthought\amem-mcp.exe" --db "%APPDATA%\active-memory\memory.db"
+claude mcp add afterthought -- "%LOCALAPPDATA%\Afterthought\amem-mcp.exe"
 ```
 
-Repo: https://github.com/b25bb1004-wq/afterthought
+https://github.com/b25bb1004-wq/afterthought
 
-Looking for feedback from people who wire it into a real workflow, where the learned links actually surface the right note, and where they don't.
+Feedback welcome, especially from people who wire it into a real workflow.
