@@ -275,12 +275,12 @@ function isBlocked(a: number, b: number): boolean {
   return edges.some((e) => e.a === x && e.b === y && e.kind === "block");
 }
 
-function mockSearch(query: string, k: number): Hit[] {
+function mockSearchKeyword(query: string, k: number): Hit[] {
   const terms = query
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length > 1);
-  if (terms.length === 0) return [];
+  if (terms.length === 0 || k <= 0) return [];
   const scored: Hit[] = [];
   for (const m of memories) {
     const titleLow = m.title.toLowerCase();
@@ -301,6 +301,82 @@ function mockSearch(query: string, k: number): Hit[] {
   }
   scored.sort((a, b) => b.score - a.score || a.id - b.id);
   return scored.slice(0, k);
+}
+
+function tokenizeWords(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length > 0),
+  );
+}
+
+function mockSearchMeaning(query: string, k: number): Hit[] {
+  const qWords = tokenizeWords(query);
+  if (qWords.size === 0 || k <= 0) return [];
+  const scored: Hit[] = [];
+  for (const m of memories) {
+    const titleWords = tokenizeWords(m.title);
+    const bodyWords = tokenizeWords(m.body);
+    let overlap = 0;
+    let titleOverlap = 0;
+    for (const w of qWords) {
+      if (titleWords.has(w)) {
+        titleOverlap += 1;
+        overlap += 1;
+      } else if (bodyWords.has(w)) {
+        overlap += 1;
+      }
+    }
+    if (overlap > 0) {
+      const score = (overlap + titleOverlap * 0.5) / qWords.size;
+      scored.push({
+        id: m.id,
+        title: m.title,
+        snippet: makeSnippet(m.body),
+        score,
+      });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.id - b.id);
+  return scored.slice(0, k);
+}
+
+function mockSearchHybrid(query: string, k: number): Hit[] {
+  if (k <= 0 || !query.trim()) return [];
+  const rrfK = 60;
+  const kwHits = mockSearchKeyword(query, 50);
+  const semHits = mockSearchMeaning(query, 50);
+  const fused = new Map<number, Hit>();
+  kwHits.forEach((hit, idx) => {
+    fused.set(hit.id, { ...hit, score: 1 / (rrfK + idx + 1) });
+  });
+  semHits.forEach((hit, idx) => {
+    const add = 1 / (rrfK + idx + 1);
+    const existing = fused.get(hit.id);
+    if (existing) {
+      existing.score += add;
+    } else {
+      fused.set(hit.id, { ...hit, score: add });
+    }
+  });
+  return Array.from(fused.values())
+    .sort((a, b) => b.score - a.score || a.id - b.id)
+    .slice(0, k);
+}
+
+function mockSearch(query: string, k: number, mode = "keyword"): Hit[] {
+  switch (mode) {
+    case "keyword":
+      return mockSearchKeyword(query, k);
+    case "meaning":
+      return mockSearchMeaning(query, k);
+    case "hybrid":
+      return mockSearchHybrid(query, k);
+    default:
+      throw new Error(`unknown search mode '${mode}' (expected keyword, meaning, or hybrid)`);
+  }
 }
 
 function edgesOf(id: number): Array<{ other: number; kind: "link" | "hebb"; weight: number; count: number }> {
@@ -533,8 +609,14 @@ export async function mockInvoke<T>(
   args: Record<string, unknown> = {},
 ): Promise<T> {
   switch (cmd) {
-    case "search":
-      return mockSearch(String(args.query ?? ""), Number(args.k ?? 20)) as T;
+    case "search": {
+      const rawMode = args.mode;
+      const mode = rawMode === undefined || rawMode === null ? "keyword" : String(rawMode);
+      return mockSearch(String(args.query ?? ""), Number(args.k ?? 20), mode) as T;
+    }
+
+    case "search_modes":
+      return ["keyword", "meaning", "hybrid"] as T;
 
     case "list_recent": {
       const limit = Number(args.limit ?? 50);

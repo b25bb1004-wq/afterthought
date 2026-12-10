@@ -1,6 +1,6 @@
 use amem_core::{
-    Cue, Edge, Hit, ImportReport, Memory, MemorySummary, Stats, Store, Suggestion, default_db_path,
-    now_ms,
+    Cue, Edge, Embedder, Hit, ImportReport, Memory, MemorySummary, Stats, Store, Suggestion,
+    default_db_path, now_ms,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -10,8 +10,10 @@ use tauri::{Manager, State};
 
 struct AppState {
     store: Mutex<Store>,
+    embedder: Mutex<Option<Embedder>>,
     session: String,
     db_path: PathBuf,
+    model_dir: PathBuf,
     settings_path: PathBuf,
 }
 
@@ -59,6 +61,20 @@ fn lock_store(state: &AppState) -> Result<MutexGuard<'_, Store>, String> {
         .store
         .lock()
         .map_err(|_| "memory store lock poisoned".to_string())
+}
+
+fn resolve_model_dir(db_path: &Path) -> PathBuf {
+    if let Some(val) = std::env::var_os("AMEM_MODEL") {
+        let text = val.to_string_lossy();
+        if !text.trim().is_empty() {
+            return PathBuf::from(val);
+        }
+    }
+    db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("models")
+        .join("potion-base-8M")
 }
 
 fn read_settings(path: &Path) -> Settings {
@@ -114,9 +130,51 @@ fn build_mcp_config(exe: Option<PathBuf>, db: &Path) -> Result<McpConfig, String
 }
 
 #[tauri::command]
-fn search(query: String, k: usize, state: State<'_, AppState>) -> Result<Vec<Hit>, String> {
-    let store = lock_store(&state)?;
-    store.search(&query, k).map_err(err_str)
+fn search(
+    query: String,
+    k: usize,
+    mode: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Hit>, String> {
+    let mode_str = mode.as_deref().unwrap_or("keyword");
+    match mode_str {
+        "keyword" => {
+            let store = lock_store(&state)?;
+            store.search(&query, k).map_err(err_str)
+        }
+        "meaning" | "hybrid" => {
+            let mut embedder_guard = state
+                .embedder
+                .lock()
+                .map_err(|_| "embedder lock poisoned".to_string())?;
+            if embedder_guard.is_none() {
+                let loaded = Embedder::load(&state.model_dir).map_err(err_str)?;
+                *embedder_guard = Some(loaded);
+            }
+            let embedder = embedder_guard
+                .as_ref()
+                .ok_or_else(|| "embedding model is not loaded".to_string())?;
+            let store = lock_store(&state)?;
+            if mode_str == "meaning" {
+                store.search_semantic(embedder, &query, k).map_err(err_str)
+            } else {
+                store.search_hybrid(embedder, &query, k).map_err(err_str)
+            }
+        }
+        other => Err(format!(
+            "unknown search mode '{other}' (expected keyword, meaning, or hybrid)"
+        )),
+    }
+}
+
+#[tauri::command]
+fn search_modes(state: State<'_, AppState>) -> Vec<String> {
+    let mut modes = vec!["keyword".to_string()];
+    if state.model_dir.is_dir() {
+        modes.push("meaning".to_string());
+        modes.push("hybrid".to_string());
+    }
+    modes
 }
 
 #[tauri::command]
@@ -436,19 +494,23 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let db_path = default_db_path()?;
+            let model_dir = resolve_model_dir(&db_path);
             let settings_path = db_path.with_file_name("settings.json");
             let store = Store::open(&db_path)?;
             let session = format!("app-{}-{}", std::process::id(), now_ms());
             app.manage(AppState {
                 store: Mutex::new(store),
+                embedder: Mutex::new(None),
                 session,
                 db_path,
+                model_dir,
                 settings_path,
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             search,
+            search_modes,
             list_recent,
             get_memory,
             mark_used,

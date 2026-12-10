@@ -9,6 +9,7 @@ import type {
   McpConfig,
   Memory,
   MemorySummary,
+  SearchMode,
   Stats,
   Suggestion,
 } from "./types";
@@ -50,7 +51,9 @@ export async function pickDirectory(): Promise<string | null> {
 }
 
 export const api = {
-  search: (query: string, k: number) => call<Hit[]>("search", { query, k }),
+  search: (query: string, k: number, mode?: SearchMode) =>
+    call<Hit[]>("search", mode ? { query, k, mode } : { query, k }),
+  searchModes: () => call<string[]>("search_modes"),
   listRecent: (limit: number) => call<MemorySummary[]>("list_recent", { limit }),
   getMemory: (id: number) => call<Memory | null>("get_memory", { id }),
   markUsed: (id: number) => call<void>("mark_used", { id }),

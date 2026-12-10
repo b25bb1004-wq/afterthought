@@ -15,6 +15,8 @@ export interface MemorySummary {
   uses: number;
 }
 
+export type SearchMode = "keyword" | "meaning" | "hybrid";
+
 export interface Hit {
   id: number;
   title: string;

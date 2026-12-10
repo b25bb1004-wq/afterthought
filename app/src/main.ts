@@ -13,22 +13,18 @@ import {
 import {
   computeFitTransform,
   layoutGraph,
-  layoutMiniGraph,
   selectVisibleLabelIds,
   truncateGraphLabel,
   type FitTransform,
   type GraphLayout,
-  type MiniEdgeKind,
   type Point,
 } from "./graph";
 import { createIcon, type IconName } from "./icons";
 import { plainSnippet, renderMarkdown } from "./markdown";
 import {
   EASE_OUT,
-  flipTransform,
   motionOK,
   safeAnimate,
-  SPRING_GENTLE,
   SPRING_SMOOTH,
   SPRING_SNAPPY,
 } from "./motion";
@@ -37,6 +33,7 @@ import {
   filterPaletteActions,
   type PaletteAction,
 } from "./palette";
+import { SkyController, type FilamentKind, type Rect } from "./sky";
 import type {
   Edge,
   GraphData,
@@ -45,11 +42,13 @@ import type {
   Memory,
   MemorySummary,
   Reason,
+  SearchMode,
   Stats,
   Suggestion,
 } from "./types";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const SEARCH_MODE_STORAGE_KEY = "afterthought.searchMode";
 const SEARCH_DEBOUNCE_MS = 150;
 const PALETTE_SEARCH_DEBOUNCE_MS = 60;
 const WIKILINK_PREVIEW_DELAY_MS = 350;
@@ -60,7 +59,7 @@ const TRAIL_STALE_CHECK_MS = 30_000;
 const SESSION_WINDOW_MS = 30 * 60 * 1000;
 const RECENT_LIMIT = 60;
 const SEARCH_LIMIT = 30;
-const RECALL_LIMIT = 8;
+const RECALL_LIMIT = 12;
 const GRAPH_LIMIT = 120;
 const GRAPH_MIN_SCALE = 0.15;
 const GRAPH_FIT_MAX_SCALE = 3.0;
@@ -110,7 +109,13 @@ type PaletteEntry =
 
 interface AppModel {
   mode: ListMode;
+  searchMode: SearchMode;
+  availableSearchModes: Set<SearchMode>;
+  modelDataDir: string;
   query: string;
+  initialLoading: boolean;
+  searching: boolean;
+  listError: string | null;
   recent: MemorySummary[];
   hits: Hit[];
   activeListIndex: number;
@@ -148,7 +153,13 @@ interface AppModel {
 
 const state: AppModel = {
   mode: "recent",
+  searchMode: "keyword",
+  availableSearchModes: new Set<SearchMode>(["keyword"]),
+  modelDataDir: "<data dir>",
   query: "",
+  initialLoading: true,
+  searching: false,
+  listError: null,
   recent: [],
   hits: [],
   activeListIndex: -1,
@@ -196,20 +207,18 @@ let previewSeq = 0;
 let openSeq = 0;
 let graphSeq = 0;
 
+let sky: SkyController | null = null;
 let previewTarget: HTMLButtonElement | null = null;
-let lastPillGeom: { top: number; height: number } | null = null;
-let activePillAnim: Animation | null = null;
 let lastSegmentedGeom: { left: number; width: number } | null = null;
 let segmentedThumbAnim: Animation | null = null;
 let activeToastAnim: Animation | null = null;
 let paletteBackdropAnim: Animation | null = null;
 let palettePanelAnim: Animation | null = null;
-let paletteBodyAnim: Animation | null = null;
 let paletteCloseSeq = 0;
 let lastAddedTrailId: number | null = null;
 let lastRecallContextKey = "";
+let lastSuggestionSignature = "";
 let lastRecallBarPct = new Map<number, number>();
-let miniNodeEls = new Map<number, SVGGElement>();
 
 let panState: { pointerId: number; lastX: number; lastY: number } | null = null;
 let renderedGraphEdges: RenderedGraphEdge[] = [];
@@ -251,23 +260,39 @@ const dom = {
 
   searchInput: byId<HTMLInputElement>("search-input"),
   btnClearSearch: byId<HTMLButtonElement>("btn-clear-search"),
+  slotModeKeyword: byId<HTMLElement>("slot-mode-keyword"),
+  slotModeMeaning: byId<HTMLElement>("slot-mode-meaning"),
+  slotModeHybrid: byId<HTMLElement>("slot-mode-hybrid"),
+  btnModeKeyword: byId<HTMLButtonElement>("btn-mode-keyword"),
+  btnModeMeaning: byId<HTMLButtonElement>("btn-mode-meaning"),
+  btnModeHybrid: byId<HTMLButtonElement>("btn-mode-hybrid"),
+  listError: byId<HTMLElement>("list-error"),
+  listErrorText: byId<HTMLElement>("list-error-text"),
+  btnListErrorAction: byId<HTMLButtonElement>("btn-list-error-action"),
   listHeading: byId<HTMLElement>("list-heading"),
   listCount: byId<HTMLElement>("list-count"),
   listScroll: byId<HTMLElement>("list-scroll"),
-  memoryListWrap: byId<HTMLElement>("memory-list-wrap"),
-  memoryActivePill: byId<HTMLElement>("memory-active-pill"),
+  listLoading: byId<HTMLElement>("list-loading"),
   memoryList: byId<HTMLUListElement>("memory-list"),
   listEmpty: byId<HTMLElement>("list-empty"),
 
+  centerPane: byId<HTMLElement>("center-pane"),
+  skyCanvas: byId<HTMLCanvasElement>("sky-canvas"),
   sessionTrail: byId<HTMLElement>("session-trail"),
   sessionTrailChips: byId<HTMLElement>("session-trail-chips"),
+  workspaceError: byId<HTMLElement>("workspace-error"),
+  workspaceErrorMsg: byId<HTMLElement>("workspace-error-msg"),
+  btnRetryInit: byId<HTMLButtonElement>("btn-retry-init"),
 
   emptyState: byId<HTMLElement>("empty-state"),
+  emptyTitle: byId<HTMLElement>("empty-title"),
+  emptyLead: byId<HTMLElement>("empty-lead"),
   emptyImport: byId<HTMLButtonElement>("empty-import"),
   emptyNew: byId<HTMLButtonElement>("empty-new"),
   emptyConnect: byId<HTMLButtonElement>("empty-connect"),
 
   editorView: byId<HTMLElement>("editor-view"),
+  noteSheet: byId<HTMLElement>("note-sheet"),
   editorScroll: byId<HTMLElement>("editor-scroll"),
   editorDoc: byId<HTMLElement>("editor-doc"),
   unsavedBanner: byId<HTMLElement>("unsaved-banner"),
@@ -322,8 +347,6 @@ const dom = {
   recallCount: byId<HTMLElement>("recall-count"),
   btnCloseRecall: byId<HTMLButtonElement>("btn-close-recall"),
   recallContext: byId<HTMLElement>("recall-context"),
-  miniGraphWrap: byId<HTMLElement>("mini-graph-wrap"),
-  miniGraphSvg: bySvgId<SVGSVGElement>("mini-graph-svg"),
   recallList: byId<HTMLUListElement>("recall-list"),
   recallEmpty: byId<HTMLElement>("recall-empty"),
 
@@ -347,6 +370,38 @@ const dom = {
   snippetCursor: byId<HTMLElement>("snippet-cursor"),
 };
 
+function parseSearchMode(raw: string | null | undefined): SearchMode | null {
+  if (raw === "keyword" || raw === "meaning" || raw === "hybrid") {
+    return raw;
+  }
+  return null;
+}
+
+function loadSavedSearchMode(): SearchMode {
+  try {
+    const saved = parseSearchMode(window.localStorage.getItem(SEARCH_MODE_STORAGE_KEY));
+    return saved ?? "keyword";
+  } catch {
+    return "keyword";
+  }
+}
+
+function saveSearchMode(mode: SearchMode): void {
+  try {
+    window.localStorage.setItem(SEARCH_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Storage may be unavailable in restricted contexts; non-fatal.
+  }
+}
+
+function parentDir(filePath: string): string {
+  const trimmed = filePath.trim();
+  if (!trimmed) return "<data dir>";
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (idx <= 0) return "<data dir>";
+  return trimmed.slice(0, idx);
+}
+
 function mountStaticIcons(): void {
   dom.brandIcon.appendChild(createIcon("brand", 16));
   dom.btnClearSearch.appendChild(createIcon("x", 14));
@@ -361,14 +416,14 @@ function mountStaticIcons(): void {
     const name = holder.dataset.icon as IconName | undefined;
     if (!name) continue;
     let size = 15;
-    if (holder.classList.contains("action-card-icon")) {
-      size = 20;
-    } else if (holder.classList.contains("session-trail-info")) {
+    if (holder.classList.contains("session-trail-info")) {
       size = 13;
     } else if (holder.parentElement?.classList.contains("topbar-icon-btn")) {
-      size = 17;
+      size = 16;
     } else if (holder.classList.contains("palette-search-icon")) {
-      size = 17;
+      size = 16;
+    } else if (holder.classList.contains("workspace-error-icon")) {
+      size = 24;
     }
     holder.appendChild(createIcon(name, size));
   }
@@ -378,9 +433,15 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function createReasonTag(iconName: IconName, text: string, accent = false): HTMLSpanElement {
+function reasonKindTone(reason: Reason): FilamentKind {
+  if (reason.kind === "used_together") return "learned";
+  if (reason.kind === "linked") return "linked";
+  return "via";
+}
+
+function createReasonTag(iconName: IconName, text: string, tone: FilamentKind): HTMLSpanElement {
   const tag = document.createElement("span");
-  tag.className = accent ? "reason-tag reason-tag-accent" : "reason-tag";
+  tag.className = `reason-tag reason-tag-${tone}`;
   tag.title = text;
 
   const iconWrap = document.createElement("span");
@@ -477,12 +538,12 @@ function showToast(
     activeToastAnim = safeAnimate(
       dom.statusToast,
       [
-        { opacity: 0, transform: "translateX(-50%) translateY(20px) scale(0.97)" },
-        { opacity: 1, transform: "translateX(-50%) translateY(0) scale(1)" },
+        { opacity: 0, transform: "translateX(-50%) translateY(14px)" },
+        { opacity: 1, transform: "translateX(-50%) translateY(0)" },
       ],
       {
-        duration: tone === "learned" ? 360 : 260,
-        easing: SPRING_SNAPPY,
+        duration: tone === "learned" ? 300 : 200,
+        easing: EASE_OUT,
       },
     );
     if (wireLine) {
@@ -499,6 +560,143 @@ function showToast(
     dom.statusToast.hidden = true;
     toastTimer = null;
   }, duration);
+}
+
+/* Sky sync */
+
+function getNoteSheetRect(): Rect | null {
+  if (state.graphOpen || dom.editorView.hidden) {
+    return null;
+  }
+  const stage = dom.centerPane.getBoundingClientRect();
+  const sheet = dom.noteSheet.getBoundingClientRect();
+  if (sheet.width <= 0 || sheet.height <= 0 || stage.width <= 0 || stage.height <= 0) {
+    return null;
+  }
+  return {
+    x: sheet.left - stage.left,
+    y: sheet.top - stage.top,
+    width: sheet.width,
+    height: sheet.height,
+  };
+}
+
+function syncSky(animate: boolean): void {
+  if (!sky) return;
+  sky.setPaused(state.graphOpen);
+  const emptyVault =
+    !state.initialLoading &&
+    (state.stats?.memories ?? 0) === 0 &&
+    !state.openMemory &&
+    !state.isNewDraft;
+  sky.setData({
+    openNote: state.openMemory
+      ? { id: state.openMemory.id, title: state.openMemory.title }
+      : null,
+    suggestions: state.suggestions.map((s) => ({
+      id: s.id,
+      title: s.title,
+      activation: s.activation,
+      reasons: s.reasons,
+    })),
+    emptyVault,
+    animate,
+  });
+}
+
+function setCrossHover(memoryId: number | null, syncToSky = true): void {
+  const cards = Array.from(dom.recallList.querySelectorAll<HTMLElement>(".suggestion-card"));
+  for (const card of cards) {
+    const cardId = Number(card.dataset.id);
+    card.classList.toggle("is-linked-hover", memoryId !== null && cardId === memoryId);
+  }
+  if (syncToSky) {
+    sky?.setHoveredId(memoryId);
+  }
+}
+
+/* Search mode segmented control */
+
+function renderSearchModes(): void {
+  const missingTip = `Needs the local model in ${state.modelDataDir}/models/potion-base-8M`;
+  const controls: Array<{
+    mode: SearchMode;
+    btn: HTMLButtonElement;
+    slot: HTMLElement;
+    readyTip: string;
+  }> = [
+    {
+      mode: "keyword",
+      btn: dom.btnModeKeyword,
+      slot: dom.slotModeKeyword,
+      readyTip: "Keyword search (BM25)",
+    },
+    {
+      mode: "meaning",
+      btn: dom.btnModeMeaning,
+      slot: dom.slotModeMeaning,
+      readyTip: "Meaning search (local embeddings)",
+    },
+    {
+      mode: "hybrid",
+      btn: dom.btnModeHybrid,
+      slot: dom.slotModeHybrid,
+      readyTip: "Hybrid search (keyword + meaning)",
+    },
+  ];
+
+  for (const item of controls) {
+    const enabled = state.availableSearchModes.has(item.mode);
+    item.btn.disabled = !enabled;
+    item.btn.setAttribute("aria-pressed", String(state.searchMode === item.mode));
+    if (enabled) {
+      item.btn.title = item.readyTip;
+      item.slot.removeAttribute("title");
+    } else {
+      item.btn.title = missingTip;
+      item.slot.title = missingTip;
+    }
+  }
+}
+
+function setSearchMode(mode: SearchMode): void {
+  if (!state.availableSearchModes.has(mode) || state.searchMode === mode) {
+    return;
+  }
+  state.searchMode = mode;
+  state.listError = null;
+  saveSearchMode(mode);
+  renderSearchModes();
+  renderListError();
+  if (state.query.trim().length > 0) {
+    void runSearchAndRecall();
+  }
+}
+
+function renderListError(): void {
+  if (!state.listError) {
+    dom.listError.hidden = true;
+    dom.listErrorText.textContent = "";
+    return;
+  }
+  dom.listError.hidden = false;
+  dom.listErrorText.textContent = state.listError;
+  dom.btnListErrorAction.hidden = state.searchMode === "keyword";
+}
+
+function renderEmptyState(): void {
+  const total = state.stats?.memories ?? 0;
+  if (total === 0) {
+    dom.emptyState.dataset.emptyVault = "true";
+    dom.emptyTitle.textContent = "Your first note will be the first star.";
+    dom.emptyLead.textContent =
+      "Notes stay local on this machine and surface related memories as you read, write, and search.";
+  } else {
+    dom.emptyState.dataset.emptyVault = "false";
+    dom.emptyTitle.textContent = "Afterthought";
+    dom.emptyLead.textContent =
+      "Open a note from the list to light up its constellation, or start writing a new memory.";
+  }
 }
 
 function isEditorOpen(): boolean {
@@ -632,7 +830,7 @@ async function showWikilinkPreview(
       { opacity: 0, transform: "translateY(-4px)" },
       { opacity: 1, transform: "translateY(0)" },
     ],
-    { duration: 150, easing: EASE_OUT },
+    { duration: 140, easing: EASE_OUT },
   );
 }
 
@@ -666,6 +864,7 @@ function recordSessionTrail(id: number, title: string): void {
   renderSessionTrail();
   lastAddedTrailId = null;
   dom.sessionTrailChips.scrollLeft = dom.sessionTrailChips.scrollWidth;
+  sky?.refreshLayout();
 }
 
 function updateSessionTrailTitle(id: number, title: string): void {
@@ -681,6 +880,7 @@ function removeFromSessionTrail(id: number): void {
   state.sessionTrail = state.sessionTrail.filter((e) => e.id !== id);
   if (state.sessionTrail.length !== before) {
     renderSessionTrail();
+    sky?.refreshLayout();
   }
 }
 
@@ -733,10 +933,10 @@ function renderSessionTrail(): void {
       safeAnimate(
         btn,
         [
-          { opacity: 0, transform: "translateX(16px)" },
+          { opacity: 0, transform: "translateX(12px)" },
           { opacity: 1, transform: "translateX(0)" },
         ],
-        { duration: 240, easing: SPRING_SNAPPY },
+        { duration: 220, easing: EASE_OUT },
       );
     }
   });
@@ -834,6 +1034,10 @@ function guardUnsaved(nextAction: () => void): void {
 function renderStats(): void {
   const text = state.stats ? formatStats(state.stats) : "";
   dom.statsLine.textContent = text;
+  renderEmptyState();
+  if (!state.openMemory && !state.isNewDraft) {
+    syncSky(false);
+  }
 }
 
 function renderResyncButton(): void {
@@ -859,56 +1063,21 @@ function currentListItems(): Array<{ id: number; title: string; snippet?: string
   }));
 }
 
-function updateMemoryActivePill(animate: boolean): void {
-  const target =
-    dom.memoryList.querySelector<HTMLButtonElement>('.memory-row[aria-current="true"]') ??
-    dom.memoryList.querySelector<HTMLButtonElement>('.memory-row[data-active="true"]');
-
-  if (!target) {
-    dom.memoryActivePill.hidden = true;
-    lastPillGeom = null;
-    return;
-  }
-
-  const wrapRect = dom.memoryListWrap.getBoundingClientRect();
-  const rowRect = target.getBoundingClientRect();
-  if (rowRect.height <= 0) {
-    return;
-  }
-
-  const top = rowRect.top - wrapRect.top + 8;
-  const height = Math.max(16, rowRect.height - 16);
-
-  dom.memoryActivePill.hidden = false;
-  dom.memoryActivePill.style.height = `${height.toFixed(1)}px`;
-  dom.memoryActivePill.style.transform = `translateY(${top.toFixed(1)}px)`;
-
-  if (animate && motionOK() && lastPillGeom) {
-    const moved =
-      Math.abs(lastPillGeom.top - top) > 0.5 || Math.abs(lastPillGeom.height - height) > 0.5;
-    if (moved) {
-      activePillAnim?.cancel();
-      const scaleY = lastPillGeom.height / height;
-      activePillAnim = safeAnimate(
-        dom.memoryActivePill,
-        [
-          {
-            transform: `translateY(${lastPillGeom.top.toFixed(1)}px) scaleY(${scaleY.toFixed(3)})`,
-          },
-          { transform: `translateY(${top.toFixed(1)}px) scaleY(1)` },
-        ],
-        { duration: 280, easing: SPRING_SNAPPY },
-      );
-    }
-  }
-
-  lastPillGeom = { top, height };
-}
-
 function renderList(): void {
+  dom.listLoading.hidden = !state.initialLoading;
+  dom.memoryList.setAttribute("aria-busy", String(state.initialLoading || state.searching));
+
+  if (state.initialLoading) {
+    dom.memoryList.hidden = true;
+    dom.listEmpty.hidden = true;
+    dom.listCount.textContent = "…";
+    return;
+  }
+  dom.memoryList.hidden = false;
+
   const items = currentListItems();
   dom.listHeading.textContent = state.mode === "search" ? "Results" : "Recent";
-  dom.listCount.textContent = String(items.length);
+  dom.listCount.textContent = state.searching ? "…" : String(items.length);
   dom.btnClearSearch.hidden = state.query.length === 0;
 
   if (state.activeListIndex >= items.length) {
@@ -938,7 +1107,6 @@ function renderList(): void {
       dom.listEmpty.appendChild(btn);
     }
     dom.searchInput.removeAttribute("aria-activedescendant");
-    updateMemoryActivePill(false);
     return;
   }
 
@@ -1016,7 +1184,6 @@ function syncActiveListDescendant(moveFocus: boolean): void {
   } else {
     dom.searchInput.removeAttribute("aria-activedescendant");
   }
-  updateMemoryActivePill(true);
 }
 
 function renderEditorMeta(): void {
@@ -1065,14 +1232,17 @@ function renderEditorShell(): void {
     dom.editorView.hidden = true;
     dom.graphView.hidden = false;
     renderSessionTrail();
+    sky?.setPaused(true);
     return;
   }
 
   dom.graphView.hidden = true;
   lastSegmentedGeom = null;
+  sky?.setPaused(false);
   const open = isEditorOpen();
-  dom.emptyState.hidden = open;
-  dom.editorView.hidden = !open;
+  const hasFatalError = !dom.workspaceError.hidden;
+  dom.emptyState.hidden = open || hasFatalError;
+  dom.editorView.hidden = !open || hasFatalError;
   renderSessionTrail();
 
   if (!open) {
@@ -1080,6 +1250,8 @@ function renderEditorShell(): void {
     clearUnsavedGuard();
     closeDeleteConfirm();
     closeLinkPicker();
+    renderEmptyState();
+    sky?.refreshLayout();
     return;
   }
 
@@ -1106,6 +1278,7 @@ function renderEditorShell(): void {
   }
   renderEditorMeta();
   updateDirtyUi();
+  sky?.refreshLayout();
 }
 
 type DocumentWithVT = Document & {
@@ -1142,10 +1315,10 @@ function transitionNoteContent(updateDom: () => void): void {
   safeAnimate(
     dom.editorDoc,
     [
-      { opacity: 0, transform: "translateY(8px)" },
+      { opacity: 0, transform: "translateY(6px)" },
       { opacity: 1, transform: "translateY(0)" },
     ],
-    { duration: 220, easing: EASE_OUT },
+    { duration: 200, easing: EASE_OUT },
   );
 }
 
@@ -1209,14 +1382,14 @@ function renderConnections(): void {
     meta.className = "conn-meta";
 
     if (group.linkEdge) {
-      meta.appendChild(createReasonTag("link", "Linked", false));
+      meta.appendChild(createReasonTag("link", "Linked", "linked"));
     }
 
     if (group.hebbEdge) {
       const learnedTag = createReasonTag(
         "spark",
         `Learned ${formatWeight(group.hebbEdge.weight)} \u00B7 ${group.hebbEdge.count}x`,
-        true,
+        "learned",
       );
       learnedTag.title = "Learned from co-use (effective weight and count)";
       meta.appendChild(learnedTag);
@@ -1296,292 +1469,7 @@ function closeLinkPicker(): void {
   dom.btnAddLink.setAttribute("aria-expanded", "false");
 }
 
-/* Mini live graph (top of Comes to mind pane) */
-
-function primaryMiniEdgeKind(s: Suggestion): MiniEdgeKind {
-  if (s.reasons.some((r) => r.kind === "used_together")) return "learned";
-  if (s.reasons.some((r) => r.kind === "linked")) return "linked";
-  return "via";
-}
-
-function setCrossHover(memoryId: number | null): void {
-  for (const [id, el] of miniNodeEls.entries()) {
-    el.classList.toggle("is-linked-hover", memoryId !== null && id === memoryId);
-  }
-  const cards = Array.from(dom.recallList.querySelectorAll<HTMLElement>(".suggestion-card"));
-  for (const card of cards) {
-    const cardId = Number(card.dataset.id);
-    card.classList.toggle("is-linked-hover", memoryId !== null && cardId === memoryId);
-  }
-}
-
-function createGlassBeadDefs(gradientId: string): SVGDefsElement {
-  const defs = document.createElementNS(SVG_NS, "defs");
-  const grad = document.createElementNS(SVG_NS, "radialGradient");
-  grad.setAttribute("id", gradientId);
-  grad.setAttribute("cx", "38%");
-  grad.setAttribute("cy", "32%");
-  grad.setAttribute("r", "68%");
-  grad.setAttribute("fx", "34%");
-  grad.setAttribute("fy", "28%");
-
-  const stops: ReadonlyArray<[string, string]> = [
-    ["bead-stop-hi", "0%"],
-    ["bead-stop-mid", "56%"],
-    ["bead-stop-lo", "100%"],
-  ];
-  for (const [cls, offset] of stops) {
-    const stop = document.createElementNS(SVG_NS, "stop");
-    stop.setAttribute("class", cls);
-    stop.setAttribute("offset", offset);
-    grad.appendChild(stop);
-  }
-  defs.appendChild(grad);
-  return defs;
-}
-
-function createBeadSpecularDot(radius: number, className: string): SVGCircleElement {
-  const spec = document.createElementNS(SVG_NS, "circle");
-  spec.setAttribute("class", className);
-  spec.setAttribute("cx", (-radius * 0.34).toFixed(2));
-  spec.setAttribute("cy", (-radius * 0.34).toFixed(2));
-  spec.setAttribute("r", Math.max(1.2, radius * 0.26).toFixed(2));
-  return spec;
-}
-
-function renderMiniGraph(options: {
-  animatePulse: boolean;
-  drawLearnedIds?: ReadonlySet<number>;
-}): void {
-  miniNodeEls = new Map();
-  const open = state.openMemory;
-  const items = state.suggestions;
-
-  if (!open || items.length === 0) {
-    dom.miniGraphWrap.hidden = true;
-    dom.miniGraphSvg.replaceChildren();
-    return;
-  }
-
-  dom.miniGraphWrap.hidden = false;
-  const rect = dom.miniGraphWrap.getBoundingClientRect();
-  const width = rect.width > 80 ? Math.round(rect.width) : 308;
-  const height = 170;
-  dom.miniGraphSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-
-  const layout = layoutMiniGraph(
-    { id: open.id, title: open.title },
-    items.map((s) => ({
-      id: s.id,
-      title: s.title,
-      activation: s.activation,
-      edgeKind: primaryMiniEdgeKind(s),
-    })),
-    width,
-    height,
-  );
-
-  const edgesGroup = document.createElementNS(SVG_NS, "g");
-  edgesGroup.setAttribute("class", "mini-edges");
-  const pulsesGroup = document.createElementNS(SVG_NS, "g");
-  pulsesGroup.setAttribute("class", "mini-pulses");
-  pulsesGroup.setAttribute("aria-hidden", "true");
-  const nodesGroup = document.createElementNS(SVG_NS, "g");
-  nodesGroup.setAttribute("class", "mini-nodes");
-
-  const allowMotion = motionOK();
-  const k = layout.nodes.length;
-  // Keeps full staggered pulse + arrival grow strictly under 700 ms for up to 11 orbiting nodes.
-  const stagger = k <= 8 ? 40 : Math.floor(280 / Math.max(1, k));
-  const pulseDuration = 185;
-  const arrivalDelay = 145;
-  const growDuration = 210;
-
-  for (const node of layout.nodes) {
-    const edge = document.createElementNS(SVG_NS, "line");
-    edge.setAttribute("class", `mini-edge mini-edge-${node.edgeKind ?? "linked"}`);
-    edge.setAttribute("x1", layout.cx.toFixed(1));
-    edge.setAttribute("y1", layout.cy.toFixed(1));
-    edge.setAttribute("x2", node.x.toFixed(1));
-    edge.setAttribute("y2", node.y.toFixed(1));
-    edge.dataset.id = String(node.id);
-    edgesGroup.appendChild(edge);
-
-    const len = Math.max(1, node.distance);
-
-    if (options.drawLearnedIds?.has(node.id) && allowMotion) {
-      edge.setAttribute("stroke-dasharray", len.toFixed(1));
-      const drawAnim = safeAnimate(
-        edge,
-        [{ strokeDashoffset: len }, { strokeDashoffset: 0 }],
-        { duration: 400, easing: EASE_OUT },
-      );
-      if (drawAnim) {
-        void drawAnim.finished
-          .catch(() => {})
-          .finally(() => {
-            edge.removeAttribute("stroke-dasharray");
-          });
-      }
-    } else if (options.animatePulse && allowMotion) {
-      const pulseLen = Math.min(20, len * 0.35);
-      const pulse = document.createElementNS(SVG_NS, "line");
-      pulse.setAttribute(
-        "class",
-        node.edgeKind === "learned" ? "mini-pulse" : "mini-pulse mini-pulse-linked",
-      );
-      pulse.setAttribute("x1", layout.cx.toFixed(1));
-      pulse.setAttribute("y1", layout.cy.toFixed(1));
-      pulse.setAttribute("x2", node.x.toFixed(1));
-      pulse.setAttribute("y2", node.y.toFixed(1));
-      pulse.setAttribute(
-        "stroke-dasharray",
-        `${pulseLen.toFixed(1)} ${(len + pulseLen + 4).toFixed(1)}`,
-      );
-      pulsesGroup.appendChild(pulse);
-
-      safeAnimate(
-        pulse,
-        [
-          { strokeDashoffset: pulseLen, opacity: 0 },
-          { strokeDashoffset: pulseLen * 0.25, opacity: 1, offset: 0.18 },
-          { strokeDashoffset: -len * 0.82, opacity: 1, offset: 0.84 },
-          { strokeDashoffset: -len, opacity: 0 },
-        ],
-        {
-          duration: pulseDuration,
-          delay: node.rank * stagger,
-          easing: EASE_OUT,
-        },
-      );
-    }
-
-    const g = document.createElementNS(SVG_NS, "g");
-    g.setAttribute("class", node.edgeKind === "learned" ? "mini-node is-learned" : "mini-node");
-    g.setAttribute("transform", `translate(${node.x.toFixed(1)} ${node.y.toFixed(1)})`);
-    g.setAttribute("tabindex", "0");
-    g.setAttribute("role", "button");
-    g.setAttribute("aria-label", `Open ${node.title}`);
-    g.dataset.id = String(node.id);
-
-    const titleEl = document.createElementNS(SVG_NS, "title");
-    titleEl.textContent = node.title;
-    g.appendChild(titleEl);
-
-    const inner = document.createElementNS(SVG_NS, "g");
-    inner.setAttribute("class", "mini-node-inner");
-
-    const ring = document.createElementNS(SVG_NS, "circle");
-    ring.setAttribute("class", "mini-node-ring");
-    ring.setAttribute("cx", "0");
-    ring.setAttribute("cy", "0");
-    ring.setAttribute("r", (node.radius + 2.6).toFixed(1));
-    inner.appendChild(ring);
-
-    const dot = document.createElementNS(SVG_NS, "circle");
-    dot.setAttribute("class", "mini-node-dot");
-    dot.setAttribute("fill", "url(#mini-node-bead)");
-    dot.setAttribute("cx", "0");
-    dot.setAttribute("cy", "0");
-    dot.setAttribute("r", node.radius.toFixed(1));
-    inner.appendChild(dot);
-
-    inner.appendChild(createBeadSpecularDot(node.radius, "mini-node-spec"));
-
-    const label = document.createElementNS(SVG_NS, "text");
-    label.setAttribute("class", "mini-node-label");
-    const labelAbove = node.y < layout.cy - 10;
-    label.setAttribute("y", (labelAbove ? -(node.radius + 5) : node.radius + 12).toFixed(1));
-    if (node.x < 68) {
-      label.setAttribute("x", "-10");
-      label.setAttribute("text-anchor", "start");
-    } else if (node.x > width - 68) {
-      label.setAttribute("x", "10");
-      label.setAttribute("text-anchor", "end");
-    } else {
-      label.setAttribute("x", "0");
-      label.setAttribute("text-anchor", "middle");
-    }
-    label.textContent = truncateGraphLabel(node.title, 14);
-    inner.appendChild(label);
-
-    g.appendChild(inner);
-
-    if (options.animatePulse && allowMotion) {
-      safeAnimate(
-        inner,
-        [
-          { transform: "scale(0.6)", opacity: 0.35 },
-          { transform: "scale(1)", opacity: 1 },
-        ],
-        {
-          duration: growDuration,
-          delay: node.rank * stagger + arrivalDelay,
-          easing: SPRING_GENTLE,
-          fill: "backwards",
-        },
-      );
-    } else if (options.drawLearnedIds?.has(node.id) && allowMotion) {
-      safeAnimate(
-        inner,
-        [{ transform: "scale(0.8)" }, { transform: "scale(1)" }],
-        { duration: 240, delay: 300, easing: SPRING_SNAPPY, fill: "backwards" },
-      );
-    }
-
-    g.addEventListener("pointerenter", () => setCrossHover(node.id));
-    g.addEventListener("pointerleave", () => setCrossHover(null));
-    g.addEventListener("click", () => {
-      setRecallDrawer(false);
-      guardUnsaved(() => void openMemoryById(node.id));
-    });
-    g.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        setRecallDrawer(false);
-        guardUnsaved(() => void openMemoryById(node.id));
-      }
-    });
-
-    nodesGroup.appendChild(g);
-    miniNodeEls.set(node.id, g);
-  }
-
-  // Centre open note rendered on top.
-  const centerG = document.createElementNS(SVG_NS, "g");
-  centerG.setAttribute("class", "mini-node-center");
-  centerG.setAttribute("transform", `translate(${layout.cx.toFixed(1)} ${layout.cy.toFixed(1)})`);
-
-  const centerRing = document.createElementNS(SVG_NS, "circle");
-  centerRing.setAttribute("class", "mini-node-center-ring");
-  centerRing.setAttribute("cx", "0");
-  centerRing.setAttribute("cy", "0");
-  centerRing.setAttribute("r", "12.5");
-  centerG.appendChild(centerRing);
-
-  const centerDot = document.createElementNS(SVG_NS, "circle");
-  centerDot.setAttribute("class", "mini-node-center-dot");
-  centerDot.setAttribute("fill", "url(#mini-node-bead)");
-  centerDot.setAttribute("cx", "0");
-  centerDot.setAttribute("cy", "0");
-  centerDot.setAttribute("r", "7.5");
-  centerG.appendChild(centerDot);
-  centerG.appendChild(createBeadSpecularDot(7.5, "mini-node-spec"));
-
-  const centerLabel = document.createElementNS(SVG_NS, "text");
-  centerLabel.setAttribute("class", "mini-node-label mini-node-label-center");
-  centerLabel.setAttribute("x", "0");
-  centerLabel.setAttribute("y", "22");
-  centerLabel.setAttribute("text-anchor", "middle");
-  centerLabel.textContent = truncateGraphLabel(layout.center.title, 18);
-  centerG.appendChild(centerLabel);
-
-  nodesGroup.appendChild(centerG);
-  const defs = createGlassBeadDefs("mini-node-bead");
-  dom.miniGraphSvg.replaceChildren(defs, edgesGroup, pulsesGroup, nodesGroup);
-}
-
-/* Comes to mind list (with entry stagger, FLIP reorder, and bar width motion) */
+/* Comes to mind list (synced with the sky stars) */
 
 function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
   const items = state.suggestions;
@@ -1601,7 +1489,9 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
     : state.query.trim()
       ? `query:${state.query.trim()}`
       : "empty";
+  const suggestionSig = `${contextKey}|${items.map((s) => s.id).join(",")}`;
   const isSameOpenNote = state.openMemory !== null && contextKey === lastRecallContextKey;
+  const suggestionsChanged = suggestionSig !== lastSuggestionSignature;
 
   const firstTopById = new Map<number, number>();
   const prevPctById = new Map(lastRecallBarPct);
@@ -1633,8 +1523,9 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
         "Open a memory or type a search to see related memories come to mind.";
     }
     lastRecallContextKey = contextKey;
+    lastSuggestionSignature = suggestionSig;
     lastRecallBarPct = nextPctById;
-    renderMiniGraph({ animatePulse: false });
+    syncSky(false);
     return;
   }
 
@@ -1650,8 +1541,14 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
   }> = [];
 
   items.forEach((s, index) => {
+    const primaryTone: FilamentKind = s.reasons.some((r) => r.kind === "used_together")
+      ? "learned"
+      : s.reasons.some((r) => r.kind === "linked")
+        ? "linked"
+        : "via";
+
     const li = document.createElement("li");
-    li.className = "suggestion-card";
+    li.className = `suggestion-card suggestion-kind-${primaryTone}`;
     li.dataset.id = String(s.id);
 
     const head = document.createElement("div");
@@ -1665,6 +1562,8 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
       setRecallDrawer(false);
       guardUnsaved(() => void openMemoryById(s.id));
     });
+    openBtn.addEventListener("focus", () => setCrossHover(s.id, true));
+    openBtn.addEventListener("blur", () => setCrossHover(null, true));
     head.appendChild(openBtn);
 
     if (canDismiss) {
@@ -1713,7 +1612,7 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
     track.setAttribute("aria-label", `Activation ${pct}% relative to top suggestion`);
 
     const fill = document.createElement("div");
-    fill.className = "act-fill";
+    fill.className = `act-fill act-fill-${primaryTone}`;
     fill.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
     track.appendChild(fill);
     barRow.appendChild(track);
@@ -1725,14 +1624,14 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
       for (const reason of s.reasons) {
         const text = formatReason(reason);
         reasonsEl.appendChild(
-          createReasonTag(reasonIconName(reason), text, reason.kind === "used_together"),
+          createReasonTag(reasonIconName(reason), text, reasonKindTone(reason)),
         );
       }
       li.appendChild(reasonsEl);
     }
 
-    li.addEventListener("pointerenter", () => setCrossHover(s.id));
-    li.addEventListener("pointerleave", () => setCrossHover(null));
+    li.addEventListener("pointerenter", () => setCrossHover(s.id, true));
+    li.addEventListener("pointerleave", () => setCrossHover(null, true));
 
     dom.recallList.appendChild(li);
     renderedCards.push({ id: s.id, li, fill, pct, index });
@@ -1744,12 +1643,12 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
         safeAnimate(
           li,
           [
-            { opacity: 0, transform: "translateY(10px)" },
+            { opacity: 0, transform: "translateY(8px)" },
             { opacity: 1, transform: "translateY(0)" },
           ],
           {
-            duration: 300,
-            delay: index * 50,
+            duration: 240,
+            delay: index * 35,
             easing: EASE_OUT,
             fill: "backwards",
           },
@@ -1761,8 +1660,8 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
             { transform: `scaleX(${(pct / 100).toFixed(4)})` },
           ],
           {
-            duration: 300,
-            delay: index * 50 + 40,
+            duration: 260,
+            delay: index * 35 + 30,
             easing: EASE_OUT,
             fill: "backwards",
           },
@@ -1777,7 +1676,7 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
             safeAnimate(
               li,
               [{ transform: `translateY(${dy.toFixed(1)}px)` }, { transform: "translateY(0)" }],
-              { duration: 340, easing: SPRING_SMOOTH },
+              { duration: 300, easing: SPRING_SMOOTH },
             );
           }
           const prevPct = prevPctById.get(id);
@@ -1788,17 +1687,17 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
                 { transform: `scaleX(${(prevPct / 100).toFixed(4)})` },
                 { transform: `scaleX(${(pct / 100).toFixed(4)})` },
               ],
-              { duration: 340, easing: SPRING_SMOOTH },
+              { duration: 300, easing: SPRING_SMOOTH },
             );
           }
         } else {
           safeAnimate(
             li,
             [
-              { opacity: 0, transform: "translateY(10px)" },
+              { opacity: 0, transform: "translateY(8px)" },
               { opacity: 1, transform: "translateY(0)" },
             ],
-            { duration: 300, easing: EASE_OUT },
+            { duration: 240, easing: EASE_OUT },
           );
           safeAnimate(
             fill,
@@ -1806,7 +1705,7 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
               { transform: "scaleX(0)" },
               { transform: `scaleX(${(pct / 100).toFixed(4)})` },
             ],
-            { duration: 300, easing: EASE_OUT },
+            { duration: 260, easing: EASE_OUT },
           );
         }
       }
@@ -1814,8 +1713,12 @@ function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
   }
 
   lastRecallContextKey = contextKey;
+  lastSuggestionSignature = suggestionSig;
   lastRecallBarPct = nextPctById;
-  renderMiniGraph({ animatePulse: !isSameOpenNote, drawLearnedIds });
+  syncSky(!isSameOpenNote || suggestionsChanged);
+  if (drawLearnedIds && drawLearnedIds.size > 0) {
+    sky?.triggerLearnedGlow(drawLearnedIds);
+  }
 }
 
 function setRecallDrawer(open: boolean): void {
@@ -1837,14 +1740,32 @@ async function refreshList(preserveActive = false): Promise<void> {
   const seq = ++searchSeq;
   const trimmed = state.query.trim();
   if (trimmed.length > 0) {
-    const hits = await api.search(trimmed, SEARCH_LIMIT);
-    if (seq !== searchSeq) return;
-    state.mode = "search";
-    state.hits = hits;
-    if (!preserveActive) {
-      state.activeListIndex = hits.length > 0 ? 0 : -1;
+    state.searching = true;
+    state.listError = null;
+    renderListError();
+    dom.listCount.textContent = "…";
+    dom.memoryList.setAttribute("aria-busy", "true");
+    try {
+      const hits = await api.search(trimmed, SEARCH_LIMIT, state.searchMode);
+      if (seq !== searchSeq) return;
+      state.searching = false;
+      state.mode = "search";
+      state.hits = hits;
+      if (!preserveActive) {
+        state.activeListIndex = hits.length > 0 ? 0 : -1;
+      }
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      state.searching = false;
+      state.listError = errorMessage(err);
+      renderListError();
+      renderList();
+      throw err;
     }
   } else {
+    state.searching = false;
+    state.listError = null;
+    renderListError();
     const recent = await api.listRecent(RECENT_LIMIT);
     if (seq !== searchSeq) return;
     state.mode = "recent";
@@ -2504,7 +2425,7 @@ function schedulePaletteSearch(): void {
     return;
   }
 
-  // Filter stale memories immediately while FTS runs so fast keyboard selection never hits an unrelated note.
+  // Filter stale memories immediately while search runs so fast keyboard selection never hits an unrelated note.
   const low = trimmed.toLowerCase();
   state.paletteMemories = state.paletteMemories.filter((m) =>
     m.title.toLowerCase().includes(low),
@@ -2516,7 +2437,7 @@ function schedulePaletteSearch(): void {
   paletteSearchTimer = window.setTimeout(() => {
     paletteSearchTimer = null;
     void api
-      .search(trimmed, 8)
+      .search(trimmed, 8, state.searchMode)
       .then((hits) => {
         if (seq !== paletteSearchSeq || !state.paletteOpen) return;
         const prevIds = state.paletteMemories.map((m) => m.id).join(",");
@@ -2541,10 +2462,8 @@ function schedulePaletteSearch(): void {
 function cancelPaletteAnims(): void {
   paletteBackdropAnim?.cancel();
   palettePanelAnim?.cancel();
-  paletteBodyAnim?.cancel();
   paletteBackdropAnim = null;
   palettePanelAnim = null;
-  paletteBodyAnim = null;
 }
 
 function openCommandPalette(trigger?: HTMLElement | null): void {
@@ -2561,7 +2480,6 @@ function openCommandPalette(trigger?: HTMLElement | null): void {
     return;
   }
 
-  const fromRect = dom.btnCommandPalette.getBoundingClientRect();
   state.lastPaletteTrigger =
     trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   state.paletteOpen = true;
@@ -2571,38 +2489,21 @@ function openCommandPalette(trigger?: HTMLElement | null): void {
   dom.paletteInput.value = "";
   dom.commandPalette.hidden = false;
   renderPaletteResults();
-  const toRect = dom.palettePanel.getBoundingClientRect();
-  dom.btnCommandPalette.classList.add("is-morph-hidden");
   dom.paletteInput.focus();
 
-  if (motionOK() && fromRect.width > 0 && toRect.width > 0) {
-    const flip = flipTransform(fromRect, toRect);
+  if (motionOK()) {
     paletteBackdropAnim = safeAnimate(dom.commandPalette, [{ opacity: 0 }, { opacity: 1 }], {
-      duration: 220,
+      duration: 150,
       easing: EASE_OUT,
     });
     palettePanelAnim = safeAnimate(
       dom.palettePanel,
       [
-        {
-          transform: flip.transform,
-          borderRadius: "64px",
-          opacity: 0.72,
-        },
-        {
-          transform: "translate(0px, 0px) scale(1, 1)",
-          borderRadius: "22px",
-          opacity: 1,
-        },
+        { opacity: 0, transform: "translateY(-8px) scale(0.985)" },
+        { opacity: 1, transform: "translateY(0) scale(1)" },
       ],
-      { duration: 320, easing: SPRING_SMOOTH },
+      { duration: 170, easing: EASE_OUT },
     );
-    paletteBodyAnim = safeAnimate(dom.paletteResults, [{ opacity: 0 }, { opacity: 1 }], {
-      duration: 180,
-      delay: 60,
-      easing: EASE_OUT,
-      fill: "backwards",
-    });
   }
 }
 
@@ -2620,13 +2521,9 @@ function closeCommandPalette(restoreFocus = true): void {
 
   cancelPaletteAnims();
 
-  const fromRect = dom.btnCommandPalette.getBoundingClientRect();
-  const toRect = dom.palettePanel.getBoundingClientRect();
-
-  if (!motionOK() || fromRect.width <= 0 || toRect.width <= 0) {
+  if (!motionOK()) {
     dom.commandPalette.classList.remove("is-closing");
     dom.commandPalette.hidden = true;
-    dom.btnCommandPalette.classList.remove("is-morph-hidden");
     if (restoreFocus && trigger && trigger.isConnected) {
       trigger.focus();
     }
@@ -2638,15 +2535,9 @@ function closeCommandPalette(restoreFocus = true): void {
   }
 
   const closeSeq = ++paletteCloseSeq;
-  const flip = flipTransform(fromRect, toRect);
   dom.commandPalette.classList.add("is-closing");
 
   paletteBackdropAnim = safeAnimate(dom.commandPalette, [{ opacity: 1 }, { opacity: 0 }], {
-    duration: 220,
-    easing: EASE_OUT,
-    fill: "forwards",
-  });
-  paletteBodyAnim = safeAnimate(dom.paletteResults, [{ opacity: 1 }, { opacity: 0 }], {
     duration: 120,
     easing: EASE_OUT,
     fill: "forwards",
@@ -2654,25 +2545,16 @@ function closeCommandPalette(restoreFocus = true): void {
   palettePanelAnim = safeAnimate(
     dom.palettePanel,
     [
-      {
-        transform: "translate(0px, 0px) scale(1, 1)",
-        borderRadius: "22px",
-        opacity: 1,
-      },
-      {
-        transform: flip.transform,
-        borderRadius: "64px",
-        opacity: 0.25,
-      },
+      { opacity: 1, transform: "translateY(0) scale(1)" },
+      { opacity: 0, transform: "translateY(-6px) scale(0.985)" },
     ],
-    { duration: 300, easing: SPRING_SMOOTH, fill: "forwards" },
+    { duration: 120, easing: EASE_OUT, fill: "forwards" },
   );
 
   const finishClose = () => {
     if (closeSeq !== paletteCloseSeq || state.paletteOpen) return;
     dom.commandPalette.hidden = true;
     dom.commandPalette.classList.remove("is-closing");
-    dom.btnCommandPalette.classList.remove("is-morph-hidden");
     cancelPaletteAnims();
   };
 
@@ -2846,7 +2728,7 @@ function updateSegmentedThumb(animate: boolean): void {
           },
           { transform: `translateX(${left.toFixed(1)}px) scaleX(1)` },
         ],
-        { duration: 280, easing: SPRING_SNAPPY },
+        { duration: 220, easing: SPRING_SNAPPY },
       );
     }
   }
@@ -2914,17 +2796,17 @@ function animateGraphEntry(): void {
     const sx = node.x * scale;
     const sy = node.y * scale;
     const dist = Math.hypot(sx - cx, sy - cy);
-    const delay = maxDist > 0 ? Math.round((dist / maxDist) * 140) : 0;
+    const delay = maxDist > 0 ? Math.round((dist / maxDist) * 120) : 0;
     const dx = (cx - sx).toFixed(2);
     const dy = (cy - sy).toFixed(2);
 
     safeAnimate(
       node.inner,
       [
-        { transform: `translate(${dx}px, ${dy}px) scale(0.75)`, opacity: 0 },
+        { transform: `translate(${dx}px, ${dy}px) scale(0.78)`, opacity: 0 },
         { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
       ],
-      { duration: 450, delay, easing: EASE_OUT, fill: "backwards" },
+      { duration: 380, delay, easing: EASE_OUT, fill: "backwards" },
     );
 
     if (node.isLabeled) {
@@ -2934,15 +2816,15 @@ function animateGraphEntry(): void {
           { transform: `translate(${dx}px, ${dy}px)`, opacity: 0 },
           { transform: "translate(0px, 0px)", opacity: 1 },
         ],
-        { duration: 450, delay, easing: EASE_OUT, fill: "backwards" },
+        { duration: 380, delay, easing: EASE_OUT, fill: "backwards" },
       );
     }
   }
 
   if (renderedEdgesGroup) {
     safeAnimate(renderedEdgesGroup, [{ opacity: 0 }, { opacity: 1 }], {
-      duration: 320,
-      delay: 140,
+      duration: 280,
+      delay: 100,
       easing: EASE_OUT,
       fill: "backwards",
     });
@@ -3029,7 +2911,7 @@ function renderGraphSvg(): void {
       line.setAttribute("class", "graph-edge graph-edge-linked");
     } else {
       line.setAttribute("class", "graph-edge graph-edge-learned");
-      const opacity = Math.min(0.95, Math.max(0.25, 0.25 + 0.7 * Math.min(1, edge.weight)));
+      const opacity = Math.min(0.95, Math.max(0.3, 0.3 + 0.65 * Math.min(1, edge.weight)));
       line.setAttribute("stroke-opacity", opacity.toFixed(2));
     }
     edgesGroup.appendChild(line);
@@ -3053,11 +2935,13 @@ function renderGraphSvg(): void {
     const isOpen = openId === node.id;
     const isFocus = focusId === node.id;
     const isLabeled = visibleLabels.has(node.id);
+    const isSuggested = suggestionIds.has(node.id);
 
     const g = document.createElementNS(SVG_NS, "g");
     const classes = ["graph-node"];
     if (isOpen) classes.push("is-open");
     if (isFocus) classes.push("is-focus");
+    if (isSuggested) classes.push("is-suggested");
     if (isLabeled) classes.push("is-labeled");
     g.setAttribute("class", classes.join(" "));
     g.setAttribute("tabindex", "0");
@@ -3077,7 +2961,7 @@ function renderGraphSvg(): void {
     const inner = document.createElementNS(SVG_NS, "g");
     inner.setAttribute("class", "graph-node-inner");
 
-    if (isOpen || suggestionIds.has(node.id)) {
+    if (isOpen || isSuggested) {
       const ring = document.createElementNS(SVG_NS, "circle");
       ring.setAttribute(
         "class",
@@ -3085,18 +2969,16 @@ function renderGraphSvg(): void {
       );
       ring.setAttribute("cx", "0");
       ring.setAttribute("cy", "0");
-      ring.setAttribute("r", (node.radius + (isOpen ? 4.5 : 4)).toFixed(2));
+      ring.setAttribute("r", (node.radius + (isOpen ? 4.5 : 3.5)).toFixed(2));
       inner.appendChild(ring);
     }
 
     const circle = document.createElementNS(SVG_NS, "circle");
     circle.setAttribute("class", "graph-node-dot");
-    circle.setAttribute("fill", "url(#graph-node-bead)");
     circle.setAttribute("cx", "0");
     circle.setAttribute("cy", "0");
     circle.setAttribute("r", node.radius.toFixed(2));
     inner.appendChild(circle);
-    inner.appendChild(createBeadSpecularDot(node.radius, "graph-node-spec"));
     g.appendChild(inner);
 
     const labelWrap = document.createElementNS(SVG_NS, "g");
@@ -3494,7 +3376,7 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
 }
 
 async function pollDataVersion(): Promise<void> {
-  if (polling) return;
+  if (polling || document.hidden) return;
   polling = true;
   try {
     const version = await api.dataVersion();
@@ -3673,49 +3555,6 @@ function wireWikilinkPreviewEvents(): void {
   dom.editorScroll.addEventListener("scroll", hideWikilinkPreview, { passive: true });
 }
 
-const INTERACTIVE_GLASS_SELECTOR =
-  ".btn, .command-trigger, .toolbar-capsule, .topbar-icon-btn, .icon-btn, .suggestion-card, .action-card, .memory-row, .conn-row, .trail-chip, .segmented-btn, .palette-item, .link-candidate-btn";
-
-function wireInteractiveGlassPointer(): void {
-  let rafId: number | null = null;
-  let pending: { target: HTMLElement; clientX: number; clientY: number } | null = null;
-
-  const setPointerVars = (el: HTMLElement, clientX: number, clientY: number): void => {
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
-    const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
-    el.style.setProperty("--mx", `${x.toFixed(1)}px`);
-    el.style.setProperty("--my", `${y.toFixed(1)}px`);
-  };
-
-  const flush = (): void => {
-    rafId = null;
-    const job = pending;
-    pending = null;
-    if (!job || !job.target.isConnected) return;
-    setPointerVars(job.target, job.clientX, job.clientY);
-    const parentCapsule = job.target.parentElement?.closest<HTMLElement>(".toolbar-capsule");
-    if (parentCapsule && parentCapsule !== job.target) {
-      setPointerVars(parentCapsule, job.clientX, job.clientY);
-    }
-  };
-
-  document.addEventListener(
-    "pointermove",
-    (e) => {
-      if (!motionOK()) return;
-      const target = (e.target as Element | null)?.closest<HTMLElement>(INTERACTIVE_GLASS_SELECTOR);
-      if (!target) return;
-      pending = { target, clientX: e.clientX, clientY: e.clientY };
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(flush);
-      }
-    },
-    { passive: true },
-  );
-}
-
 function wireEvents(): void {
   dom.btnNew.addEventListener("click", () => guardUnsaved(() => startNewDraft()));
   dom.emptyNew.addEventListener("click", () => startNewDraft());
@@ -3741,6 +3580,12 @@ function wireEvents(): void {
     dom.btnToggleRecall.focus();
   });
   dom.recallBackdrop.addEventListener("click", () => setRecallDrawer(false));
+
+  dom.btnModeKeyword.addEventListener("click", () => setSearchMode("keyword"));
+  dom.btnModeMeaning.addEventListener("click", () => setSearchMode("meaning"));
+  dom.btnModeHybrid.addEventListener("click", () => setSearchMode("hybrid"));
+  dom.btnListErrorAction.addEventListener("click", () => setSearchMode("keyword"));
+  dom.btnRetryInit.addEventListener("click", () => void bootLoad());
 
   dom.searchInput.addEventListener("input", () => {
     state.query = dom.searchInput.value;
@@ -3814,7 +3659,6 @@ function wireEvents(): void {
   });
   dom.linkSearch.addEventListener("input", renderLinkCandidates);
 
-  wireInteractiveGlassPointer();
   wirePaletteEvents();
   wireWikilinkPreviewEvents();
   wireGraphEvents();
@@ -3822,14 +3666,11 @@ function wireEvents(): void {
   window.addEventListener("keydown", handleGlobalKeydown);
   window.addEventListener("resize", () => {
     hideWikilinkPreview();
-    updateMemoryActivePill(false);
     updateSegmentedThumb(false);
-    if (!dom.miniGraphWrap.hidden) {
-      renderMiniGraph({ animatePulse: false });
-    }
+    sky?.refreshLayout();
   });
 
-  // Cancel any in-flight animations immediately if reduced motion is enabled dynamically.
+  // Cancel any in-flight Web Animations immediately if reduced motion is enabled dynamically.
   if (typeof window.matchMedia === "function") {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onReducedChange = (ev: MediaQueryListEvent) => {
@@ -3843,23 +3684,68 @@ function wireEvents(): void {
   }
 }
 
-async function init(): Promise<void> {
-  document.documentElement.style.setProperty("--spring-snappy", SPRING_SNAPPY);
-  mountStaticIcons();
-  wireEvents();
+async function bootLoad(): Promise<void> {
+  state.initialLoading = true;
+  dom.workspaceError.hidden = true;
+  renderList();
 
   try {
-    const [version, lastDir] = await Promise.all([
+    const [version, lastDir, modes, mcpCfg] = await Promise.all([
       api.dataVersion(),
       api.lastImportDir(),
+      api.searchModes().catch(() => ["keyword"]),
+      api.mcpConfig().catch(() => null),
     ]);
     state.lastDataVersion = version;
     state.lastImportDir = lastDir;
+    if (mcpCfg?.db) {
+      state.modelDataDir = parentDir(mcpCfg.db);
+    }
+
+    const available = new Set<SearchMode>(["keyword"]);
+    for (const m of modes) {
+      const parsed = parseSearchMode(m);
+      if (parsed) available.add(parsed);
+    }
+    state.availableSearchModes = available;
+    const savedMode = loadSavedSearchMode();
+    state.searchMode = available.has(savedMode) ? savedMode : "keyword";
+    renderSearchModes();
     renderResyncButton();
+
+    state.initialLoading = false;
     await Promise.all([refreshStats(), refreshList(false), refreshRecall()]);
+    renderEditorShell();
   } catch (err) {
-    showToast(`Failed to load memories: ${errorMessage(err)}`, "error");
+    state.initialLoading = false;
+    renderList();
+    const msg = errorMessage(err);
+    dom.workspaceErrorMsg.textContent = msg;
+    dom.workspaceError.hidden = false;
+    renderEditorShell();
+    showToast(`Failed to load memories: ${msg}`, "error");
   }
+}
+
+async function init(): Promise<void> {
+  document.documentElement.style.setProperty("--spring-snappy", SPRING_SNAPPY);
+  mountStaticIcons();
+  renderSearchModes();
+  wireEvents();
+
+  sky = new SkyController({
+    canvas: dom.skyCanvas,
+    container: dom.centerPane,
+    getSheetRect: getNoteSheetRect,
+    onSelectStar: (id) => {
+      guardUnsaved(() => void openMemoryById(id));
+    },
+    onHoverStar: (id) => {
+      setCrossHover(id, false);
+    },
+  });
+
+  await bootLoad();
 
   window.setInterval(() => {
     void pollDataVersion();
