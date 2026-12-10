@@ -4,10 +4,13 @@ use crate::protocol::{tool_err, tool_ok};
 use amem_core::{Cue, Hit, Memory, Store, Suggestion};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use std::path::{Component, Path, PathBuf};
 
 const DEFAULT_SEARCH_K: usize = 5;
 const MAX_SEARCH_K: usize = 1000;
 const RECALL_K: usize = 5;
+const DEFAULT_WRITE_FOLDER: &str = "90 Meta/Claude Memory";
+const MAX_TITLE_CHARS: usize = 150;
 
 #[derive(Serialize)]
 struct SearchOutput {
@@ -24,6 +27,12 @@ struct OpenOutput {
 #[derive(Serialize)]
 struct AddOutput {
     id: i64,
+}
+
+#[derive(Serialize)]
+struct WriteOutput {
+    id: i64,
+    path: String,
 }
 
 #[derive(Serialize)]
@@ -86,6 +95,33 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "memory_write",
+            "description": "Create or update a note as a markdown file in the vault and in Active Memory in one step (same id as a re-import, so learned links survive). To edit an existing vault note, pass the folder from its source path and the exact title. Use append for logs. [[wikilinks]] in the body become permanent links.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Note title = file name without .md. No path separators."
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Full markdown content (or the text to append when append is true)."
+                    },
+                    "folder": {
+                        "type": "string",
+                        "description": "Folder relative to the vault root, e.g. '20 Career'. Default '90 Meta/Claude Memory'."
+                    },
+                    "append": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Append body on a new line instead of replacing the file."
+                    }
+                },
+                "required": ["title", "body"]
+            }
+        },
+        {
             "name": "memory_link",
             "description": "Create a permanent bidirectional link between two memories by id so each helps recall the other. Also clears any prior 'not related' block between them.",
             "inputSchema": {
@@ -129,13 +165,19 @@ pub fn tool_definitions() -> Value {
 /// failures return `Ok` with `isError: true` so the model can see and fix them.
 pub fn call_tool(
     store: &Store,
+    vault: Option<&Path>,
     session_id: &str,
     name: &str,
     raw_args: Option<&Value>,
 ) -> Result<Value, String> {
     if !matches!(
         name,
-        "memory_search" | "memory_open" | "memory_add" | "memory_link" | "memory_unlink"
+        "memory_search"
+            | "memory_open"
+            | "memory_add"
+            | "memory_write"
+            | "memory_link"
+            | "memory_unlink"
     ) {
         return Err(format!("Unknown tool: {name}"));
     }
@@ -151,6 +193,7 @@ pub fn call_tool(
         "memory_search" => handle_search(store, args),
         "memory_open" => handle_open(store, session_id, args),
         "memory_add" => handle_add(store, args),
+        "memory_write" => handle_write(store, vault, args),
         "memory_link" => handle_link(store, args),
         "memory_unlink" => handle_unlink(store, args),
         _ => unreachable!(),
@@ -234,6 +277,71 @@ fn handle_add(store: &Store, args: &Map<String, Value>) -> Result<Value, String>
         .map_err(|e| format!("Failed to add memory: {e}"))?;
 
     Ok(tool_ok(&AddOutput { id }))
+}
+
+fn handle_write(
+    store: &Store,
+    vault: Option<&Path>,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let vault = vault.ok_or("memory_write is off: start amem-mcp with --vault <folder>")?;
+    let title = req_str(args, "title")?.trim();
+    let body = req_str(args, "body")?;
+    let folder = opt_str(args, "folder")?.unwrap_or(DEFAULT_WRITE_FOLDER);
+    let append = match args.get("append") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("Argument 'append' must be a boolean".into()),
+    };
+    let path = note_path(vault, folder, title)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+    }
+    let content = match (append, std::fs::read_to_string(&path)) {
+        (true, Ok(old)) if !old.is_empty() => {
+            let sep = if old.ends_with('\n') { "" } else { "\n" };
+            format!("{old}{sep}{body}")
+        }
+        _ => body.to_string(),
+    };
+    std::fs::write(&path, content)
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    let id = store
+        .upsert_markdown_file(&path)
+        .map_err(|e| format!("Wrote {} but indexing failed: {e}", path.display()))?;
+    Ok(tool_ok(&WriteOutput {
+        id,
+        path: path.to_string_lossy().replace('\\', "/"),
+    }))
+}
+
+/// Resolve vault/folder/title.md, refusing anything that could escape the vault or hide the file.
+fn note_path(vault: &Path, folder: &str, title: &str) -> Result<PathBuf, String> {
+    let bad_char = |c: char| {
+        matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+    };
+    if title.is_empty() || title.starts_with('.') || title.chars().any(bad_char) {
+        return Err(format!(
+            "Invalid title '{title}': no path separators, reserved characters or leading dot"
+        ));
+    }
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(format!("Title longer than {MAX_TITLE_CHARS} characters"));
+    }
+    let rel = Path::new(folder);
+    let safe = rel.components().all(|c| match c {
+        Component::Normal(s) => !s.to_string_lossy().starts_with('.'),
+        _ => false,
+    });
+    if !safe {
+        return Err(format!(
+            "Invalid folder '{folder}': must be relative, without '..' or hidden parts"
+        ));
+    }
+    let mut path = vault.join(rel);
+    path.push(format!("{title}.md"));
+    Ok(path)
 }
 
 fn handle_link(store: &Store, args: &Map<String, Value>) -> Result<Value, String> {

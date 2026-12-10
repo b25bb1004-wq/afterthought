@@ -3,7 +3,7 @@
 
 use crate::{ImportReport, Store, add_tx, link_tx, now_ms, update_tx};
 use anyhow::{Context, Result};
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -54,7 +54,67 @@ pub(crate) fn wikilinks(body: &str) -> Vec<String> {
     out
 }
 
+#[derive(PartialEq)]
+enum Change {
+    Added,
+    Updated,
+    Unchanged,
+}
+
+fn file_title(f: &Path) -> String {
+    f.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled")
+        .to_string()
+}
+
+/// One file -> one memory, keyed by its path (`source`), so re-imports keep the id and learned links.
+fn upsert_tx(c: &Connection, f: &Path, title: &str, body: &str, now: i64) -> Result<(i64, Change)> {
+    let source = f.to_string_lossy().replace('\\', "/");
+    let existing: Option<(i64, String)> = c
+        .query_row(
+            "SELECT id, body FROM memories WHERE source = ?1",
+            [&source],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match existing {
+        Some((id, old)) if old != body => {
+            update_tx(c, id, title, body, now)?;
+            (id, Change::Updated)
+        }
+        Some((id, _)) => (id, Change::Unchanged),
+        None => (add_tx(c, title, body, Some(&source), now)?, Change::Added),
+    })
+}
+
 impl Store {
+    /// Write-through for a single markdown file that already exists on disk: upsert it by path
+    /// (same identity as `import_markdown_dir`) and link its `[[wikilinks]]` to memories with
+    /// those titles. Returns the memory id.
+    pub fn upsert_markdown_file(&self, f: &Path) -> Result<i64> {
+        let body =
+            std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+        let title = file_title(f);
+        let now = now_ms();
+        self.write(|c| {
+            let (id, _) = upsert_tx(c, f, &title, &body, now)?;
+            for target in wikilinks(&body) {
+                let t: Option<i64> = c
+                    .query_row(
+                        "SELECT id FROM memories WHERE lower(title) = lower(?1) ORDER BY id LIMIT 1",
+                        [&target],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(t) = t.filter(|&t| t != id) {
+                    link_tx(c, id, t, now, false)?;
+                }
+            }
+            Ok(id)
+        })
+    }
+
     pub fn import_markdown_dir(&self, dir: &Path) -> Result<ImportReport> {
         let mut files = Vec::new();
         collect_md(dir, &mut files)?;
@@ -69,32 +129,13 @@ impl Store {
                     rep.skipped += 1;
                     continue;
                 };
-                let title = f
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Untitled")
-                    .to_string();
-                let source = f.to_string_lossy().replace('\\', "/");
-                let existing: Option<(i64, String)> = c
-                    .query_row(
-                        "SELECT id, body FROM memories WHERE source = ?1",
-                        [&source],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                let id = match existing {
-                    Some((id, old)) => {
-                        if old != body {
-                            update_tx(c, id, &title, &body, now)?;
-                            rep.updated += 1;
-                        }
-                        id
-                    }
-                    None => {
-                        rep.added += 1;
-                        add_tx(c, &title, &body, Some(&source), now)?
-                    }
-                };
+                let title = file_title(f);
+                let (id, change) = upsert_tx(c, f, &title, &body, now)?;
+                match change {
+                    Change::Added => rep.added += 1,
+                    Change::Updated => rep.updated += 1,
+                    Change::Unchanged => {}
+                }
                 by_title.insert(title.to_lowercase(), id);
                 bodies.push((id, body));
             }

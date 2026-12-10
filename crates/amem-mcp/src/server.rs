@@ -7,9 +7,11 @@ use crate::protocol::{
 use crate::tools;
 use amem_core::{Store, now_ms};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 pub struct Server {
     store: Store,
+    vault: Option<PathBuf>,
     session_id: String,
     pid: u32,
     start_ms: i64,
@@ -24,10 +26,17 @@ impl Server {
         let session_id = format!("mcp-client-{pid}-{start_ms}");
         Self {
             store,
+            vault: None,
             session_id,
             pid,
             start_ms,
         }
+    }
+
+    /// Folder that `memory_write` writes notes into (the markdown vault this DB is imported from).
+    pub fn with_vault(mut self, vault: Option<PathBuf>) -> Self {
+        self.vault = vault;
+        self
     }
 
     #[cfg(test)]
@@ -163,7 +172,13 @@ impl Server {
             return err_response(id, INVALID_PARAMS, "Invalid params: missing tool 'name'");
         };
         let args = params_obj.get("arguments");
-        match tools::call_tool(&self.store, &self.session_id, name, args) {
+        match tools::call_tool(
+            &self.store,
+            self.vault.as_deref(),
+            &self.session_id,
+            name,
+            args,
+        ) {
             Ok(result) => ok_response(id, result),
             Err(msg) => err_response(id, INVALID_PARAMS, msg),
         }

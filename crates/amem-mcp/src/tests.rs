@@ -99,7 +99,7 @@ fn initialize_negotiates_version_and_sets_session() {
 }
 
 #[test]
-fn tools_list_exposes_five_tools_with_valid_schemas() {
+fn tools_list_exposes_six_tools_with_valid_schemas() {
     let mut server = test_server();
     let resp = server
         .handle_value(json!({
@@ -110,7 +110,7 @@ fn tools_list_exposes_five_tools_with_valid_schemas() {
         .expect("tools/list replies");
 
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
 
     let names: HashSet<&str> = tools
         .iter()
@@ -122,6 +122,7 @@ fn tools_list_exposes_five_tools_with_valid_schemas() {
             "memory_search",
             "memory_open",
             "memory_add",
+            "memory_write",
             "memory_link",
             "memory_unlink",
         ])
@@ -389,9 +390,127 @@ fn cli_db_flag_parsing() {
 #[test]
 fn import_flag_is_split_from_db_args() {
     let args = ["--import", "vault", "--db", "x.db"].map(String::from);
-    let (dir, rest) = crate::split_import(args).unwrap();
+    let (dir, rest) = crate::split_flag(args, "--import").unwrap();
     assert_eq!(dir.as_deref(), Some(std::path::Path::new("vault")));
     assert_eq!(rest, ["--db", "x.db"]);
-    assert!(crate::split_import(["--import".to_string()]).is_err());
-    assert!(crate::split_import(["--import".to_string(), String::new()]).is_err());
+    assert!(crate::split_flag(["--import".to_string()], "--import").is_err());
+    assert!(crate::split_flag(["--import".to_string(), String::new()], "--import").is_err());
+    let (v, rest) = crate::split_flag(
+        ["--vault", "notes", "--db", "y.db"].map(String::from),
+        "--vault",
+    )
+    .unwrap();
+    assert_eq!(v.as_deref(), Some(std::path::Path::new("notes")));
+    assert_eq!(rest, ["--db", "y.db"]);
+}
+
+fn vault_server(tag: &str) -> (Server, std::path::PathBuf) {
+    // tag keeps parallel tests from sharing (and deleting) one folder
+    let dir = std::env::temp_dir().join(format!(
+        "amem-mcp-vault-{tag}-{}-{}",
+        std::process::id(),
+        amem_core::now_ms()
+    ));
+    std::fs::create_dir_all(dir.join("20 Career")).unwrap();
+    std::fs::write(dir.join("20 Career").join("Jobs.md"), "old jobs note").unwrap();
+    let store = Store::open_in_memory().expect("in-memory store");
+    store.import_markdown_dir(&dir).unwrap();
+    let server =
+        Server::with_identity(store, 4242, 1_700_000_000_000).with_vault(Some(dir.clone()));
+    (server, dir)
+}
+
+#[test]
+fn memory_write_updates_vault_file_and_keeps_id() {
+    let (mut server, dir) = vault_server("write");
+    let jobs = server.store().search("jobs", 1).unwrap()[0].id;
+
+    let resp = call_tool(
+        &mut server,
+        json!(1),
+        "memory_write",
+        json!({"title": "Jobs", "folder": "20 Career", "body": "new jobs note"}),
+    );
+    let out = parse_tool_json(&resp);
+    assert_eq!(out["id"], json!(jobs), "same memory, not a duplicate");
+    let file = dir.join("20 Career").join("Jobs.md");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new jobs note");
+
+    let resp = call_tool(
+        &mut server,
+        json!(2),
+        "memory_write",
+        json!({"title": "Jobs", "folder": "20 Career", "body": "- line two", "append": true}),
+    );
+    parse_tool_json(&resp);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "new jobs note
+- line two"
+    );
+    assert_eq!(
+        server.store().get(jobs).unwrap().unwrap().body,
+        "new jobs note
+- line two"
+    );
+
+    // Default folder for new notes; a later re-import does not duplicate it.
+    let resp = call_tool(
+        &mut server,
+        json!(3),
+        "memory_write",
+        json!({"title": "Fresh Fact", "body": "see [[Jobs]]"}),
+    );
+    let fresh = parse_tool_json(&resp)["id"].as_i64().unwrap();
+    assert!(
+        dir.join("90 Meta")
+            .join("Claude Memory")
+            .join("Fresh Fact.md")
+            .exists()
+    );
+    let r = server.store().import_markdown_dir(&dir).unwrap();
+    assert_eq!((r.added, r.updated), (0, 0));
+    let edges = server
+        .store()
+        .neighbors(fresh, amem_core::now_ms())
+        .unwrap();
+    assert!(edges.iter().any(|e| e.other == jobs));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn memory_write_refuses_paths_outside_the_vault() {
+    let (mut server, dir) = vault_server("refuse");
+    for args in [
+        json!({"title": "../evil", "body": "x"}),
+        json!({"title": "a/b", "body": "x"}),
+        json!({"title": ".hidden", "body": "x"}),
+        json!({"title": "", "body": "x"}),
+        json!({"title": "ok", "folder": "../out", "body": "x"}),
+        json!({"title": "ok", "folder": "/abs", "body": "x"}),
+        json!({"title": "ok", "folder": "C:/abs", "body": "x"}),
+        json!({"title": "ok", "folder": ".git", "body": "x"}),
+        json!({"title": "ok", "body": "x", "append": "yes"}),
+    ] {
+        let resp = call_tool(&mut server, json!(1), "memory_write", args.clone());
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(true),
+            "should refuse {args}"
+        );
+    }
+    assert!(!dir.parent().unwrap().join("evil.md").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn memory_write_is_off_without_a_vault() {
+    let mut server = test_server();
+    let resp = call_tool(
+        &mut server,
+        json!(1),
+        "memory_write",
+        json!({"title": "t", "body": "b"}),
+    );
+    assert_eq!(resp["result"]["isError"], json!(true));
 }

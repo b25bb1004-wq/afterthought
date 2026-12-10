@@ -262,6 +262,45 @@ fn markdown_import_is_idempotent_and_respects_blocks() {
 }
 
 #[test]
+fn upsert_markdown_file_shares_identity_with_import() {
+    let dir = std::env::temp_dir().join(format!("amem-upsert-{}-{}", std::process::id(), now_ms()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Beta.md"), "beta").unwrap();
+    std::fs::write(dir.join("Alpha.md"), "first").unwrap();
+    let s = store();
+    s.import_markdown_dir(&dir).unwrap();
+    let alpha = s.search("first", 1).unwrap()[0].id;
+    let beta = s.search("beta", 1).unwrap()[0].id;
+
+    // Edit through write-through: same id, new body, wikilink becomes a link.
+    std::fs::write(dir.join("Alpha.md"), "second, see [[beta]]").unwrap();
+    assert_eq!(
+        s.upsert_markdown_file(&dir.join("Alpha.md")).unwrap(),
+        alpha
+    );
+    assert_eq!(s.get(alpha).unwrap().unwrap().body, "second, see [[beta]]");
+    let edges = s.neighbors(alpha, now_ms()).unwrap();
+    assert!(
+        edges.iter().any(|e| e.other == beta),
+        "wikilink linked: {edges:?}"
+    );
+
+    // New file: added once; a later full import neither duplicates nor reports a change.
+    std::fs::write(dir.join("Gamma.md"), "gamma").unwrap();
+    let gamma = s.upsert_markdown_file(&dir.join("Gamma.md")).unwrap();
+    let r = s.import_markdown_dir(&dir).unwrap();
+    assert_eq!((r.added, r.updated), (0, 0));
+    assert_eq!(s.search("gamma", 5).unwrap().len(), 1);
+    assert_eq!(s.search("gamma", 1).unwrap()[0].id, gamma);
+
+    // Self-link is skipped, missing file is an error.
+    std::fs::write(dir.join("Gamma.md"), "gamma [[Gamma]]").unwrap();
+    s.upsert_markdown_file(&dir.join("Gamma.md")).unwrap();
+    assert!(s.upsert_markdown_file(&dir.join("Nope.md")).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn second_connection_sees_writes_through_data_version() {
     let path = std::env::temp_dir().join(format!("amem-dv-{}-{}.db", std::process::id(), now_ms()));
     let s1 = Store::open(&path).unwrap();

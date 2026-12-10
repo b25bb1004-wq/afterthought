@@ -25,7 +25,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
-    let (import_dir, rest) = split_import(std::env::args().skip(1))?;
+    let (import_dir, rest) = split_flag(std::env::args().skip(1), "--import")?;
+    let (vault, rest) = split_flag(rest, "--vault")?;
     let Some(db_path) = resolve_db_path(rest)? else {
         return Ok(());
     };
@@ -49,7 +50,7 @@ fn run() -> Result<()> {
         );
         return Ok(());
     }
-    let mut server = Server::new(store);
+    let mut server = Server::new(store).with_vault(vault);
     eprintln!("amem-mcp: serving {}", db_path.display());
 
     let stdin = io::stdin();
@@ -88,14 +89,18 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-/// Pull `--import <folder>` (re-import a markdown folder into the DB, then exit) out of the args.
-fn split_import(args: impl IntoIterator<Item = String>) -> Result<(Option<PathBuf>, Vec<String>)> {
+/// Pull `<flag> <folder>` out of the args. `--import` re-imports a markdown folder and exits;
+/// `--vault` is the folder `memory_write` writes notes into.
+fn split_flag(
+    args: impl IntoIterator<Item = String>,
+    flag: &str,
+) -> Result<(Option<PathBuf>, Vec<String>)> {
     let mut iter = args.into_iter();
     let (mut dir, mut rest) = (None, Vec::new());
     while let Some(arg) = iter.next() {
-        if arg == "--import" {
+        if arg == flag {
             let Some(val) = iter.next().filter(|v| !v.is_empty()) else {
-                bail!("--import requires a folder");
+                bail!("{flag} requires a folder");
             };
             dir = Some(PathBuf::from(val));
         } else {
@@ -123,7 +128,7 @@ fn resolve_db_path(args: impl IntoIterator<Item = String>) -> Result<Option<Path
                 cli_db = Some(PathBuf::from(val));
             }
             "-h" | "--help" => {
-                eprintln!("Usage: amem-mcp [--db <path>] [--import <folder>]");
+                eprintln!("Usage: amem-mcp [--db <path>] [--import <folder>] [--vault <folder>]");
                 return Ok(None);
             }
             "-V" | "--version" => {
