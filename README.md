@@ -25,7 +25,7 @@ A local memory for you and your AI. Open a note and related notes come to mind o
 How it works, and what the benchmarks did and did not show: [docs/EXPLAINER.md](docs/EXPLAINER.md) (one page).
 
 ## Install (Windows)
-Build the installer (below), run `Afterthought_0.1.0_x64-setup.exe`, open the app and import a folder or write a memory. No release is published yet.
+Download `Afterthought_0.1.0_x64-setup.exe` from [Releases](https://github.com/b25bb1004-wq/afterthought/releases/latest), run it, open the app and import a folder (an Obsidian vault works) or write a memory. The installer is not code-signed yet, so Windows SmartScreen may warn: click *More info*, then *Run anyway*. Only want the MCP server? `amem-mcp.exe` is attached to the release on its own. Or build from source (below).
 
 **Connect your AI:** the app's *Connect AI* button shows ready-to-paste snippets. For Claude Code, with the default per-user install (Command Prompt syntax):
 
