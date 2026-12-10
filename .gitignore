@@ -10,3 +10,4 @@ app/src-tauri/binaries/
 briefs/*.out
 briefs/*.log
 briefs/*.err
+.vscode/

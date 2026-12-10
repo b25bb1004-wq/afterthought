@@ -38,7 +38,15 @@
       "command(tools/suit.cmd apptest)",
       "command(tools\\suit.cmd apptest)",
       "command(.\tools\\suit.cmd apptest)",
-      "command(./tools/suit.cmd apptest)"
+      "command(./tools/suit.cmd apptest)",
+      "command(tools/suit.cmd semcore)",
+      "command(tools\\suit.cmd semcore)",
+      "command(.\tools\\suit.cmd semcore)",
+      "command(./tools/suit.cmd semcore)",
+      "command(tools/suit.cmd semclippy)",
+      "command(tools\\suit.cmd semclippy)",
+      "command(.\tools\\suit.cmd semclippy)",
+      "command(./tools/suit.cmd semclippy)"
     ]
   }
 }
