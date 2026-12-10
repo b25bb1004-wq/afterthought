@@ -7,6 +7,10 @@
 
 mod import;
 mod recall;
+#[cfg(feature = "semantic")]
+pub mod semantic;
+#[cfg(feature = "semantic")]
+pub use semantic::Embedder;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -212,6 +216,9 @@ CREATE TABLE IF NOT EXISTS uses(
   id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE, session TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS uses_session ON uses(session, at);
 CREATE INDEX IF NOT EXISTS uses_id ON uses(id);
+CREATE TABLE IF NOT EXISTS embeddings(
+  memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+  model TEXT NOT NULL, hash INTEGER NOT NULL, vec BLOB NOT NULL);
 ";
 
 pub struct Store {
@@ -622,3 +629,5 @@ fn fts_query(q: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "semantic"))]
+mod semantic_tests;

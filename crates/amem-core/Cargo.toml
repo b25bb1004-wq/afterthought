@@ -4,7 +4,11 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+semantic = ["dep:model2vec-rs"]
+
 [dependencies]
 anyhow = "1.0.105"
+model2vec-rs = { version = "0.6.0", default-features = false, features = ["fancy-regex", "local-only"], optional = true }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

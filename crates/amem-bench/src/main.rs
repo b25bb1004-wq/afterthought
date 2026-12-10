@@ -3,6 +3,8 @@
 //! they learn from earlier questions. Writes one JSON line per (arm, order, conversation, question).
 //! Parameters are amem-core defaults, fixed before any run (no tuning on the test data).
 
+#[cfg(feature = "semantic")]
+use amem_core::Embedder;
 use amem_core::{Cue, Store};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -32,6 +34,10 @@ enum Retr {
     Bm25Adj,
     Spread,
     Freq,
+    #[cfg(feature = "semantic")]
+    Dense,
+    #[cfg(feature = "semantic")]
+    Hybrid,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -99,6 +105,57 @@ const ARMS: &[Arm] = &[
         feedback: Feedback::Own,
     },
 ];
+
+#[cfg(feature = "semantic")]
+const SEMANTIC_ARMS: &[Arm] = &[
+    Arm {
+        name: "dense",
+        retr: Retr::Dense,
+        adj: false,
+        feedback: Feedback::None,
+    },
+    Arm {
+        name: "hybrid",
+        retr: Retr::Hybrid,
+        adj: false,
+        feedback: Feedback::None,
+    },
+];
+
+fn available_arms() -> Vec<Arm> {
+    #[cfg(feature = "semantic")]
+    {
+        let mut all = ARMS.to_vec();
+        all.extend_from_slice(SEMANTIC_ARMS);
+        all
+    }
+    #[cfg(not(feature = "semantic"))]
+    {
+        ARMS.to_vec()
+    }
+}
+
+fn select_arms(spec: Option<&str>) -> Result<Vec<Arm>> {
+    let Some(raw) = spec else {
+        return Ok(ARMS.to_vec());
+    };
+    let all = available_arms();
+    let mut chosen = Vec::new();
+    let mut seen = HashSet::new();
+    for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(&arm) = all.iter().find(|a| a.name == tok) else {
+            let names: Vec<&str> = all.iter().map(|a| a.name).collect();
+            bail!("unknown arm '{tok}' (available: {})", names.join(", "));
+        };
+        if seen.insert(arm.name) {
+            chosen.push(arm);
+        }
+    }
+    if chosen.is_empty() {
+        bail!("--arms list is empty");
+    }
+    Ok(chosen)
+}
 
 const K: usize = 10;
 const HOUR: i64 = 3_600_000;
@@ -196,6 +253,7 @@ fn rank(
     q: &str,
     now: i64,
     nbr: &HashMap<i64, Vec<i64>>,
+    #[cfg(feature = "semantic")] embedder: Option<&Embedder>,
 ) -> Result<Vec<i64>> {
     Ok(match arm.retr {
         Retr::Bm25 => store.search(q, K)?.into_iter().map(|h| h.id).collect(),
@@ -235,10 +293,35 @@ fn rank(
             scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             scored.into_iter().take(K).map(|s| s.0).collect()
         }
+        #[cfg(feature = "semantic")]
+        Retr::Dense => {
+            let e = embedder.context("embedder required for dense arm")?;
+            store
+                .search_semantic(e, q, K)?
+                .into_iter()
+                .map(|h| h.id)
+                .collect()
+        }
+        #[cfg(feature = "semantic")]
+        Retr::Hybrid => {
+            let e = embedder.context("embedder required for hybrid arm")?;
+            store
+                .search_hybrid(e, q, K)?
+                .into_iter()
+                .map(|h| h.id)
+                .collect()
+        }
     })
 }
 
-fn run(conv: &Conv, ci: usize, arm: Arm, seed: u64, v1: bool) -> Result<Vec<Value>> {
+fn run(
+    conv: &Conv,
+    ci: usize,
+    arm: Arm,
+    seed: u64,
+    v1: bool,
+    #[cfg(feature = "semantic")] embedder: Option<&Embedder>,
+) -> Result<Vec<Value>> {
     let mut store = Store::open_in_memory()?;
     let mut p = store.params().clone();
     p.tau_days = 1e9; // one question per hour of fake time: no decay inside a conversation
@@ -284,7 +367,15 @@ fn run(conv: &Conv, ci: usize, arm: Arm, seed: u64, v1: bool) -> Result<Vec<Valu
             last_feedback.is_none_or(|f| f < t),
             "prequential: feedback must come after scoring"
         );
-        let ranking = rank(&store, arm, &q.question, now, &nbr)?;
+        let ranking = rank(
+            &store,
+            arm,
+            &q.question,
+            now,
+            &nbr,
+            #[cfg(feature = "semantic")]
+            embedder,
+        )?;
         let hit = |k: usize| {
             gold.iter()
                 .filter(|g| ranking.iter().take(k).any(|r| r == *g))
@@ -329,11 +420,43 @@ fn main() -> Result<()> {
             .cloned()
             .unwrap_or(default.to_string())
     };
+    let opt = |flag: &str| -> Result<Option<String>> {
+        let Some(i) = args.iter().position(|a| a == flag) else {
+            return Ok(None);
+        };
+        let val = args
+            .get(i + 1)
+            .with_context(|| format!("missing value for {flag}"))?;
+        Ok(Some(val.clone()))
+    };
     let data = get("--data", "data/locomo/locomo10.json");
     let out = get("--out", "results/raw/locomo.jsonl");
     let orders: u64 = get("--orders", "5").parse()?;
     let threads: usize = get("--threads", "6").parse()?;
     let v1 = args.iter().any(|a| a == "--v1");
+    let arms_arg = opt("--arms")?;
+    let model_arg = opt("--model")?;
+    let selected_arms = select_arms(arms_arg.as_deref())?;
+    #[cfg(feature = "semantic")]
+    let embedder: Option<Embedder> = {
+        let needs_model = selected_arms
+            .iter()
+            .any(|a| matches!(a.retr, Retr::Dense | Retr::Hybrid));
+        if needs_model {
+            let dir = model_arg
+                .as_deref()
+                .context("--model <dir> is required when running dense or hybrid arms")?;
+            Some(Embedder::load(std::path::Path::new(dir))?)
+        } else {
+            None
+        }
+    };
+    #[cfg(feature = "semantic")]
+    let embedder_ref = embedder.as_ref();
+    #[cfg(not(feature = "semantic"))]
+    if model_arg.is_some() {
+        bail!("--model requires building amem-bench with --features semantic");
+    }
     let (convs, malformed) = load(&data)?;
     if convs.is_empty() {
         bail!("no conversations in {data}");
@@ -347,7 +470,7 @@ fn main() -> Result<()> {
     );
     let mut jobs: Vec<(usize, Arm, u64)> = Vec::new();
     for ci in 0..convs.len() {
-        for &arm in ARMS {
+        for &arm in &selected_arms {
             let n = if arm.feedback == Feedback::None {
                 1
             } else {
@@ -367,7 +490,15 @@ fn main() -> Result<()> {
                         let Some((ci, arm, seed)) = jobs.lock().unwrap().pop() else {
                             return Ok(());
                         };
-                        let r = run(&convs[ci], ci, arm, seed, v1)?;
+                        let r = run(
+                            &convs[ci],
+                            ci,
+                            arm,
+                            seed,
+                            v1,
+                            #[cfg(feature = "semantic")]
+                            embedder_ref,
+                        )?;
                         rows.lock().unwrap().extend(r);
                     }
                 })
