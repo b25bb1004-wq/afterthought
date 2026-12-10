@@ -46,7 +46,15 @@
       "command(tools/suit.cmd semclippy)",
       "command(tools\\suit.cmd semclippy)",
       "command(.\tools\\suit.cmd semclippy)",
-      "command(./tools/suit.cmd semclippy)"
+      "command(./tools/suit.cmd semclippy)",
+      "command(tools/suit.cmd nemotron)",
+      "command(tools\\suit.cmd nemotron)",
+      "command(.\tools\\suit.cmd nemotron)",
+      "command(./tools/suit.cmd nemotron)",
+      "command(tools/suit.cmd h1test)",
+      "command(tools\\suit.cmd h1test)",
+      "command(.\tools\\suit.cmd h1test)",
+      "command(./tools/suit.cmd h1test)"
     ]
   }
 }

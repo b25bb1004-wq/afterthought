@@ -11,3 +11,4 @@ briefs/*.out
 briefs/*.log
 briefs/*.err
 .vscode/
+__pycache__/
