@@ -1,4 +1,4 @@
-//! amem-mcp: stdio MCP server for Active Memory.
+//! amem-mcp: stdio MCP server for Afterthought.
 
 mod protocol;
 mod server;

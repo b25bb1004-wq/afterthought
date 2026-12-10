@@ -1,7 +1,7 @@
-# Active Memory in one page
+# Afterthought in one page
 
 ## The idea
-Notes apps make you search. Your own memory does not: think of one thing and related things come to mind on their own. Active Memory tries to do that for notes and for an AI assistant. Open a memory and a side panel shows what "comes to mind", each with the reason in words ("Used together 4x with X", "Linked from X", "Via X").
+Notes apps make you search. Your own memory does not: think of one thing and related things come to mind on their own. Afterthought tries to do that for notes and for an AI assistant. Open a memory and a side panel shows what "comes to mind", each with the reason in words ("Used together 4x with X", "Linked from X", "Via X").
 
 ## How it decides what comes to mind
 Three ideas, all old and well tested in cognitive science. None is new here.

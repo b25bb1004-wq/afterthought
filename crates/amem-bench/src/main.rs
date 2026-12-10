@@ -1,4 +1,4 @@
-//! LoCoMo retrieval benchmark for Active Memory (spec: docs/SPEC.md "Benchmark").
+//! LoCoMo retrieval benchmark for Afterthought (spec: docs/SPEC.md "Benchmark").
 //! Each turn is a memory; questions are a stream; arms differ in how they rank turns and what
 //! they learn from earlier questions. Writes one JSON line per (arm, order, conversation, question).
 //! Parameters are amem-core defaults, fixed before any run (no tuning on the test data).

@@ -1,8 +1,20 @@
-# Active Memory
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/mark-dark.svg">
+    <img src="docs/brand/mark-light.svg" width="120" alt="Afterthought logo: a dot linked to a ring">
+  </picture>
+</p>
+
+<h1 align="center">Afterthought</h1>
+
+<p align="center"><b>The note you need comes to mind on its own.</b><br>
+A local memory for you and your AI assistant that learns which notes belong together.</p>
+
+<sub>Formerly Active Memory (renamed 2026-12-10). Internal names (`amem-*` crates, `amem-mcp.exe`, the `active-memory` data folder and MCP server name) are unchanged.</sub>
 
 A local memory for you and your AI. Open a note and related notes come to mind on their own, ranked by the links you made and by what you have used together, with the reason shown in words.
 
-![Active Memory, light theme](docs/screenshots/app_light.png)
+![Afterthought, light theme](docs/screenshots/app_light.png)
 
 ![Graph view: linked notes in grey, links learned from use in blue](docs/screenshots/graph_light.png)
 
@@ -13,12 +25,12 @@ A local memory for you and your AI. Open a note and related notes come to mind o
 How it works, and what the benchmarks did and did not show: [docs/EXPLAINER.md](docs/EXPLAINER.md) (one page).
 
 ## Install (Windows)
-Build the installer (below), run `Active Memory_0.1.0_x64-setup.exe`, open the app and import a folder or write a memory. No release is published yet.
+Build the installer (below), run `Afterthought_0.1.0_x64-setup.exe`, open the app and import a folder or write a memory. No release is published yet.
 
 **Connect your AI:** the app's *Connect AI* button shows ready-to-paste snippets. For Claude Code, with the default per-user install (Command Prompt syntax):
 
 ```
-claude mcp add active-memory -- "%LOCALAPPDATA%\Active Memory\amem-mcp.exe" --db "%APPDATA%\active-memory\memory.db"
+claude mcp add active-memory -- "%LOCALAPPDATA%\Afterthought\amem-mcp.exe" --db "%APPDATA%\active-memory\memory.db"
 ```
 
 MCP tools: `memory_search`, `memory_open` (records a use and returns what comes to mind), `memory_add`, `memory_link`, `memory_unlink` ("not related": removes the edge and stops it being relearned).

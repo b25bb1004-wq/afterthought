@@ -764,7 +764,7 @@ export async function mockInvoke<T>(
     }
 
     case "mcp_config": {
-      const exe = "C:\\Program Files\\Active Memory\\amem-mcp.exe";
+      const exe = "C:\\Program Files\\Afterthought\\amem-mcp.exe";
       const db = "%APPDATA%\\active-memory\\memory.db";
       const json = JSON.stringify(
         {

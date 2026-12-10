@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal capability for the Active Memory main window",
+  "description": "Minimal capability for the Afterthought main window",
   "windows": ["main"],
   "permissions": [
     "core:default",

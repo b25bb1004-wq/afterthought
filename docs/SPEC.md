@@ -1,4 +1,4 @@
-# Active Memory: spec v1.2 (2026-12-05; v1.1 after Gemini Neon's review in docs/reviews/neon_spec_2026-12-05_raw.md, v1.2 additive spreading after the benchmark)
+# Afterthought (formerly Active Memory): spec v1.2 (2026-12-05; v1.1 after Gemini Neon's review in docs/reviews/neon_spec_2026-12-05_raw.md, v1.2 additive spreading after the benchmark)
 
 ## What it is
 A desktop app (Windows first, Tauri v2) plus an MCP server that gives a person, and the AI tools they use, an **active memory**: when you open or search one memory, related memories "come to mind" on their own, the way one thought pulls up others.

@@ -1,4 +1,4 @@
-//! amem-core: the memory store behind Active Memory.
+//! amem-core: the memory store behind Afterthought.
 //!
 //! Memories live in one SQLite file. Search is SQLite FTS5 (BM25). Related memories "come to mind"
 //! by spreading activation (personalised PageRank) over a graph with two kinds of edges:

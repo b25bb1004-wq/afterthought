@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Afterthought logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2E9BFF"/>
+      <stop offset="1" stop-color="#0058C8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <path d="M206 318 C 246 300, 284 262, 300 214" fill="none" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="22" stroke-linecap="round"/>
+  <circle cx="180" cy="334" r="74" fill="#FFFFFF"/>
+  <circle cx="338" cy="176" r="58" fill="none" stroke="#FFFFFF" stroke-width="30"/>
+</svg>

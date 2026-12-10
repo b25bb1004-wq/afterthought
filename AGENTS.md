@@ -1,6 +1,6 @@
 # AGENTS.md: how every agent works in this repo (Claude and Gemini Neon alike)
 
-Two co-CTOs build Active Memory: Claude (plans the core, builds amem-core and amem-bench, integrates, judges, commits) and Gemini Neon (builds amem-mcp and the app/ frontend, reviews). Same rules for both. The spec is `docs/SPEC.md`; the board and round log are `LOOP.md`. Read both before you change anything.
+Two co-CTOs build Afterthought (formerly Active Memory): Claude (plans the core, builds amem-core and amem-bench, integrates, judges, commits) and Gemini Neon (builds amem-mcp and the app/ frontend, reviews). Same rules for both. The spec is `docs/SPEC.md`; the board and round log are `LOOP.md`. Read both before you change anything.
 
 ## Working method (the operator's "fable loop", same as Claude's)
 1. **Read the request twice.** Pick out the deliverable, the files you may touch, and what "done" looks like as an observable check. Stay inside your task; report other problems instead of fixing them.

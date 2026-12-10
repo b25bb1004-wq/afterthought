@@ -454,7 +454,7 @@ fn memory_write_updates_vault_file_and_keeps_id() {
 - line two"
     );
 
-    // Default folder for new notes; a later re-import does not duplicate it.
+    // No folder = vault root; a later re-import does not duplicate it.
     let resp = call_tool(
         &mut server,
         json!(3),
@@ -462,12 +462,7 @@ fn memory_write_updates_vault_file_and_keeps_id() {
         json!({"title": "Fresh Fact", "body": "see [[Jobs]]"}),
     );
     let fresh = parse_tool_json(&resp)["id"].as_i64().unwrap();
-    assert!(
-        dir.join("90 Meta")
-            .join("Claude Memory")
-            .join("Fresh Fact.md")
-            .exists()
-    );
+    assert!(dir.join("Fresh Fact.md").exists(), "no folder = vault root");
     let r = server.store().import_markdown_dir(&dir).unwrap();
     assert_eq!((r.added, r.updated), (0, 0));
     let edges = server

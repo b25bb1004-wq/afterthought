@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 const DEFAULT_SEARCH_K: usize = 5;
 const MAX_SEARCH_K: usize = 1000;
 const RECALL_K: usize = 5;
-const DEFAULT_WRITE_FOLDER: &str = "90 Meta/Claude Memory";
+const DEFAULT_WRITE_FOLDER: &str = "";
 const MAX_TITLE_CHARS: usize = 150;
 
 #[derive(Serialize)]
@@ -64,7 +64,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "memory_open",
-            "description": "Open a memory by id to read its full content and see related memories in comes_to_mind. Opening memories counts as using them and is what teaches Active Memory which notes belong together in this conversation.",
+            "description": "Open a memory by id to read its full content and see related memories in comes_to_mind. Opening memories counts as using them and is what teaches Afterthought which notes belong together in this conversation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -96,7 +96,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "memory_write",
-            "description": "Create or update a note as a markdown file in the vault and in Active Memory in one step (same id as a re-import, so learned links survive). To edit an existing vault note, pass the folder from its source path and the exact title. Use append for logs. [[wikilinks]] in the body become permanent links.",
+            "description": "Create or update a note as a markdown file in the vault and in Afterthought in one step (same id as a re-import, so learned links survive). To edit an existing vault note, pass the folder from its source path and the exact title. Use append for logs. [[wikilinks]] in the body become permanent links.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -110,7 +110,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "folder": {
                         "type": "string",
-                        "description": "Folder relative to the vault root, e.g. '20 Career'. Default '90 Meta/Claude Memory'."
+                        "description": "Folder relative to the vault root, e.g. '20 Career'. Default: the vault root."
                     },
                     "append": {
                         "type": "boolean",

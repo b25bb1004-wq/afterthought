@@ -159,7 +159,7 @@ impl Server {
                     "name": "amem-mcp",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
-                "instructions": "Active Memory stores local notes in a graph that learns from use. Search with memory_search, then call memory_open on notes you actually need; opening memories in a conversation teaches Active Memory which notes belong together and surfaces related notes in comes_to_mind.",
+                "instructions": "Afterthought stores local notes in a graph that learns from use. Search with memory_search, then call memory_open on notes you actually need; opening memories in a conversation teaches Afterthought which notes belong together and surfaces related notes in comes_to_mind.",
             }),
         )
     }

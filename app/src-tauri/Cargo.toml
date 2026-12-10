@@ -1,7 +1,7 @@
 [package]
 name = "active-memory-app"
 version = "0.1.0"
-description = "Active Memory desktop app"
+description = "Afterthought desktop app"
 edition.workspace = true
 
 [lib]
