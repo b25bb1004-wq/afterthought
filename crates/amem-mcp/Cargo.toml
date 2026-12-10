@@ -4,6 +4,10 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+default = ["semantic"]
+semantic = ["amem-core/semantic"]
+
 [dependencies]
 amem-core = { version = "0.1.0", path = "../amem-core" }
 anyhow = "1.0.105"

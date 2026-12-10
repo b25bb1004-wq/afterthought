@@ -11,8 +11,12 @@ use amem_core::Store;
 use anyhow::{Context, Result, bail};
 use server::Server;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+const DEFAULT_MODEL_NAME: &str = "potion-base-8M";
+const USAGE: &str =
+    "Usage: amem-mcp [--db <path>] [--import <folder>] [--vault <folder>] [--model <dir>]";
 
 fn main() -> ExitCode {
     match run() {
@@ -27,6 +31,7 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let (import_dir, rest) = split_flag(std::env::args().skip(1), "--import")?;
     let (vault, rest) = split_flag(rest, "--vault")?;
+    let (cli_model, rest) = split_flag(rest, "--model")?;
     let Some(db_path) = resolve_db_path(rest)? else {
         return Ok(());
     };
@@ -51,7 +56,10 @@ fn run() -> Result<()> {
         );
         return Ok(());
     }
-    let mut server = Server::new(store).with_vault(vault);
+    let model_dir = resolve_model_dir(cli_model);
+    let mut server = Server::new(store)
+        .with_vault(vault)
+        .with_model_dir(model_dir);
     eprintln!("amem-mcp: serving {}", db_path.display());
 
     let stdin = io::stdin();
@@ -90,12 +98,14 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-/// Pull `<flag> <folder>` out of the args. `--import` re-imports a markdown folder and exits;
-/// `--vault` is the folder `memory_write` writes notes into.
+/// Pull `<flag> <folder>` (or `<flag>=<folder>`) out of the args. `--import` re-imports a
+/// markdown folder and exits; `--vault` is the folder `memory_write` writes notes into;
+/// `--model` is the local embedding model folder for meaning and hybrid search.
 fn split_flag(
     args: impl IntoIterator<Item = String>,
     flag: &str,
 ) -> Result<(Option<PathBuf>, Vec<String>)> {
+    let eq_prefix = format!("{flag}=");
     let mut iter = args.into_iter();
     let (mut dir, mut rest) = (None, Vec::new());
     while let Some(arg) = iter.next() {
@@ -104,11 +114,46 @@ fn split_flag(
                 bail!("{flag} requires a folder");
             };
             dir = Some(PathBuf::from(val));
+        } else if let Some(val) = arg.strip_prefix(&eq_prefix) {
+            if val.is_empty() {
+                bail!("{flag} requires a folder");
+            }
+            dir = Some(PathBuf::from(val));
         } else {
             rest.push(arg);
         }
     }
     Ok((dir, rest))
+}
+
+/// Resolve model directory once at startup: `--model <dir>`, else `AMEM_MODEL`,
+/// else `<data dir>/models/potion-base-8M` if that folder exists.
+fn resolve_model_dir(cli_model: Option<PathBuf>) -> Option<PathBuf> {
+    resolve_model_dir_with(
+        cli_model,
+        std::env::var_os("AMEM_MODEL").map(PathBuf::from),
+        || amem_core::default_db_path().ok(),
+    )
+}
+
+fn resolve_model_dir_with(
+    cli_model: Option<PathBuf>,
+    env_model: Option<PathBuf>,
+    default_db: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = cli_model {
+        return Some(dir);
+    }
+    if let Some(dir) = env_model
+        && !dir.as_os_str().is_empty()
+    {
+        return Some(dir);
+    }
+    default_db()
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|data_dir| data_dir.join("models").join(DEFAULT_MODEL_NAME))
+        .filter(|dir| dir.is_dir())
 }
 
 /// Resolve DB path from `--db <path>`, else `AMEM_DB`, else `amem_core::default_db_path()`.
@@ -129,7 +174,7 @@ fn resolve_db_path(args: impl IntoIterator<Item = String>) -> Result<Option<Path
                 cli_db = Some(PathBuf::from(val));
             }
             "-h" | "--help" => {
-                eprintln!("Usage: amem-mcp [--db <path>] [--import <folder>] [--vault <folder>]");
+                eprintln!("{USAGE}");
                 return Ok(None);
             }
             "-V" | "--version" => {

@@ -5,6 +5,8 @@ use crate::protocol::{
     negotiate_protocol_version, ok_response, sanitize_client_name,
 };
 use crate::tools;
+#[cfg(feature = "semantic")]
+use amem_core::Embedder;
 use amem_core::{Store, now_ms};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -12,6 +14,10 @@ use std::path::PathBuf;
 pub struct Server {
     store: Store,
     vault: Option<PathBuf>,
+    #[cfg(feature = "semantic")]
+    model_dir: Option<PathBuf>,
+    #[cfg(feature = "semantic")]
+    embedder: Option<Embedder>,
     session_id: String,
     pid: u32,
     start_ms: i64,
@@ -27,6 +33,10 @@ impl Server {
         Self {
             store,
             vault: None,
+            #[cfg(feature = "semantic")]
+            model_dir: None,
+            #[cfg(feature = "semantic")]
+            embedder: None,
             session_id,
             pid,
             start_ms,
@@ -37,6 +47,25 @@ impl Server {
     pub fn with_vault(mut self, vault: Option<PathBuf>) -> Self {
         self.vault = vault;
         self
+    }
+
+    /// Local embedding model folder resolved at startup; loaded lazily on the first semantic query.
+    #[cfg(feature = "semantic")]
+    pub fn with_model_dir(mut self, model_dir: Option<PathBuf>) -> Self {
+        self.model_dir = model_dir;
+        self.embedder = None;
+        self
+    }
+
+    /// Local embedding model folder (unused when built without the `semantic` feature).
+    #[cfg(not(feature = "semantic"))]
+    pub fn with_model_dir(self, _model_dir: Option<PathBuf>) -> Self {
+        self
+    }
+
+    #[cfg(all(test, feature = "semantic"))]
+    pub fn has_loaded_embedder(&self) -> bool {
+        self.embedder.is_some()
     }
 
     #[cfg(test)]
@@ -164,7 +193,7 @@ impl Server {
         )
     }
 
-    fn handle_tools_call(&self, id: Value, params: Option<&Value>) -> Value {
+    fn handle_tools_call(&mut self, id: Value, params: Option<&Value>) -> Value {
         let Some(params_obj) = params.and_then(Value::as_object) else {
             return err_response(id, INVALID_PARAMS, "Invalid params: expected an object");
         };
@@ -172,9 +201,14 @@ impl Server {
             return err_response(id, INVALID_PARAMS, "Invalid params: missing tool 'name'");
         };
         let args = params_obj.get("arguments");
+        #[cfg(feature = "semantic")]
+        let mut model = tools::ModelSlot::new(self.model_dir.as_deref(), &mut self.embedder);
+        #[cfg(not(feature = "semantic"))]
+        let mut model = tools::ModelSlot::disabled();
         match tools::call_tool(
             &self.store,
             self.vault.as_deref(),
+            &mut model,
             &self.session_id,
             name,
             args,

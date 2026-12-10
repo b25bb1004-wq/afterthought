@@ -219,6 +219,25 @@ def run_session(proc: subprocess.Popen[str]) -> None:
     assert any(s.get("id") == id2 for s in ctm_search), f"expected {id2} in comes_to_mind: {ctm_search}"
     report("memory_search", f"hit id={id1}, comes_to_mind surfaced co-used id={id2}")
 
+    # 6b. search with explicit mode=keyword
+    send_json(
+        proc,
+        {
+            "jsonrpc": "2.0",
+            "id": "search-keyword",
+            "method": "tools/call",
+            "params": {
+                "name": "memory_search",
+                "arguments": {"query": "SQLite WAL", "k": 5, "mode": "keyword"},
+            },
+        },
+    )
+    search_kw = parse_tool_result(recv_json(proc, "memory_search#keyword"), "search-keyword")
+    assert search_kw.get("mode") == "keyword", f"expected mode=keyword: {search_kw}"
+    assert search_kw.get("hits") == hits, f"keyword mode hits diverged from default: {search_kw}"
+    assert search_kw.get("comes_to_mind") == ctm_search, f"keyword mode comes_to_mind diverged: {search_kw}"
+    report("memory_search_mode", f"mode=keyword accepted and matched default (hit id={id1})")
+
     # 7. open missing id -> tool isError=true
     send_json(
         proc,

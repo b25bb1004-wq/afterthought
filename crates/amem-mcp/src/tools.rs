@@ -12,8 +12,67 @@ const RECALL_K: usize = 5;
 const DEFAULT_WRITE_FOLDER: &str = "";
 const MAX_TITLE_CHARS: usize = 150;
 
+pub const MISSING_MODEL_ERR: &str =
+    "search by meaning needs a model folder: pass --model <dir> or set AMEM_MODEL";
+
+/// Borrowed lazy-load slot for the server's cached embedding model.
+pub struct ModelSlot<'a> {
+    #[cfg(feature = "semantic")]
+    dir: Option<&'a Path>,
+    #[cfg(feature = "semantic")]
+    cache: &'a mut Option<amem_core::Embedder>,
+    #[cfg(not(feature = "semantic"))]
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> ModelSlot<'a> {
+    #[cfg(feature = "semantic")]
+    pub fn new(dir: Option<&'a Path>, cache: &'a mut Option<amem_core::Embedder>) -> Self {
+        Self { dir, cache }
+    }
+
+    #[cfg(not(feature = "semantic"))]
+    pub fn disabled() -> Self {
+        Self {
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    #[cfg(feature = "semantic")]
+    fn get_or_load(&mut self) -> Result<&amem_core::Embedder, String> {
+        if self.cache.is_none() {
+            let dir = self.dir.ok_or_else(|| MISSING_MODEL_ERR.to_string())?;
+            let loaded = amem_core::Embedder::load(dir).map_err(|e| {
+                format!("Failed to load embedding model from {}: {e}", dir.display())
+            })?;
+            *self.cache = Some(loaded);
+        }
+        self.cache
+            .as_ref()
+            .ok_or_else(|| MISSING_MODEL_ERR.to_string())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchMode {
+    Keyword,
+    Meaning,
+    Hybrid,
+}
+
+impl SearchMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyword => "keyword",
+            Self::Meaning => "meaning",
+            Self::Hybrid => "hybrid",
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct SearchOutput {
+    mode: &'static str,
     hits: Vec<Hit>,
     comes_to_mind: Vec<Suggestion>,
 }
@@ -44,7 +103,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "memory_search",
-            "description": "Search memories by keywords and surface related notes in comes_to_mind. Does not count as using a memory; call memory_open on hits you actually need to read their full body and strengthen associations.",
+            "description": "Search memories by keywords (default), meaning, or hybrid and surface related notes in comes_to_mind. Does not count as using a memory; call memory_open on hits you actually need to read their full body and strengthen associations.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -57,6 +116,12 @@ pub fn tool_definitions() -> Value {
                         "minimum": 1,
                         "default": 5,
                         "description": "Maximum number of direct search hits to return (default 5)."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["keyword", "meaning", "hybrid"],
+                        "default": "keyword",
+                        "description": "Search mode: 'keyword' (BM25 full-text, default), 'meaning' (local semantic embeddings), or 'hybrid' (reciprocal rank fusion of both)."
                     }
                 },
                 "required": ["query"]
@@ -166,6 +231,7 @@ pub fn tool_definitions() -> Value {
 pub fn call_tool(
     store: &Store,
     vault: Option<&Path>,
+    model: &mut ModelSlot<'_>,
     session_id: &str,
     name: &str,
     raw_args: Option<&Value>,
@@ -190,7 +256,7 @@ pub fn call_tool(
     };
 
     let outcome = match name {
-        "memory_search" => handle_search(store, args),
+        "memory_search" => handle_search(store, model, args),
         "memory_open" => handle_open(store, session_id, args),
         "memory_add" => handle_add(store, args),
         "memory_write" => handle_write(store, vault, args),
@@ -205,13 +271,16 @@ pub fn call_tool(
     })
 }
 
-fn handle_search(store: &Store, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_search(
+    store: &Store,
+    model: &mut ModelSlot<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
     let query = req_str(args, "query")?;
     let k = opt_positive_usize(args, "k", DEFAULT_SEARCH_K, MAX_SEARCH_K)?;
+    let mode = opt_search_mode(args)?;
 
-    let hits = store
-        .search(query, k)
-        .map_err(|e| format!("Search failed: {e}"))?;
+    let hits = run_search(store, model, mode, query, k)?;
     let exclude_ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
     let cue = Cue {
         query: Some(query.to_string()),
@@ -223,9 +292,60 @@ fn handle_search(store: &Store, args: &Map<String, Value>) -> Result<Value, Stri
         .map_err(|e| format!("Recall failed: {e}"))?;
 
     Ok(tool_ok(&SearchOutput {
+        mode: mode.as_str(),
         hits,
         comes_to_mind,
     }))
+}
+
+fn run_search(
+    store: &Store,
+    model: &mut ModelSlot<'_>,
+    mode: SearchMode,
+    query: &str,
+    k: usize,
+) -> Result<Vec<Hit>, String> {
+    match mode {
+        SearchMode::Keyword => store
+            .search(query, k)
+            .map_err(|e| format!("Search failed: {e}")),
+        #[cfg(feature = "semantic")]
+        SearchMode::Meaning => {
+            let embedder = model.get_or_load()?;
+            store
+                .search_semantic(embedder, query, k)
+                .map_err(|e| format!("Semantic search failed: {e}"))
+        }
+        #[cfg(feature = "semantic")]
+        SearchMode::Hybrid => {
+            let embedder = model.get_or_load()?;
+            store
+                .search_hybrid(embedder, query, k)
+                .map_err(|e| format!("Hybrid search failed: {e}"))
+        }
+        #[cfg(not(feature = "semantic"))]
+        SearchMode::Meaning | SearchMode::Hybrid => {
+            let _ = model;
+            Err(MISSING_MODEL_ERR.to_string())
+        }
+    }
+}
+
+fn opt_search_mode(args: &Map<String, Value>) -> Result<SearchMode, String> {
+    match args.get("mode") {
+        None | Some(Value::Null) => Ok(SearchMode::Keyword),
+        Some(Value::String(s)) => match s.as_str() {
+            "keyword" => Ok(SearchMode::Keyword),
+            "meaning" => Ok(SearchMode::Meaning),
+            "hybrid" => Ok(SearchMode::Hybrid),
+            other => Err(format!(
+                "Invalid argument 'mode': '{other}' (allowed values: keyword, meaning, hybrid)"
+            )),
+        },
+        Some(_) => Err(
+            "Argument 'mode' must be a string (allowed values: keyword, meaning, hybrid)".into(),
+        ),
+    }
 }
 
 fn handle_open(

@@ -509,3 +509,343 @@ fn memory_write_is_off_without_a_vault() {
     );
     assert_eq!(resp["result"]["isError"], json!(true));
 }
+
+#[test]
+fn tools_list_memory_search_has_mode_enum() {
+    let mut server = test_server();
+    let resp = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/list"
+        }))
+        .expect("tools/list replies");
+
+    let tools = resp["result"]["tools"].as_array().expect("tools array");
+    let search = tools
+        .iter()
+        .find(|t| t["name"] == "memory_search")
+        .expect("memory_search tool");
+    let mode = &search["inputSchema"]["properties"]["mode"];
+    assert_eq!(mode["type"], "string");
+    assert_eq!(mode["default"], "keyword");
+    assert_eq!(mode["enum"], json!(["keyword", "meaning", "hybrid"]));
+    assert!(
+        mode["description"]
+            .as_str()
+            .is_some_and(|d| !d.trim().is_empty())
+    );
+}
+
+#[test]
+fn search_mode_absent_and_keyword_give_identical_hits() {
+    let mut server = test_server();
+    let id_a = parse_tool_json(&call_tool(
+        &mut server,
+        json!(1),
+        "memory_add",
+        json!({
+            "title": "Rust WAL",
+            "body": "SQLite WAL lets the desktop app and MCP server share one database."
+        }),
+    ))["id"]
+        .as_i64()
+        .expect("id_a");
+    let id_b = parse_tool_json(&call_tool(
+        &mut server,
+        json!(2),
+        "memory_add",
+        json!({
+            "title": "Spreading",
+            "body": "Linked memory surfaced in comes_to_mind."
+        }),
+    ))["id"]
+        .as_i64()
+        .expect("id_b");
+    parse_tool_json(&call_tool(
+        &mut server,
+        json!(3),
+        "memory_link",
+        json!({ "a": id_a, "b": id_b }),
+    ));
+
+    let absent = parse_tool_json(&call_tool(
+        &mut server,
+        json!(4),
+        "memory_search",
+        json!({ "query": "SQLite WAL", "k": 5 }),
+    ));
+    let explicit = parse_tool_json(&call_tool(
+        &mut server,
+        json!(5),
+        "memory_search",
+        json!({ "query": "SQLite WAL", "k": 5, "mode": "keyword" }),
+    ));
+    let with_extra = parse_tool_json(&call_tool(
+        &mut server,
+        json!(6),
+        "memory_search",
+        json!({ "query": "SQLite WAL", "k": 5, "mode": "keyword", "unknown_arg": true }),
+    ));
+
+    assert_eq!(absent["mode"], "keyword");
+    assert_eq!(explicit["mode"], "keyword");
+    assert_eq!(absent["hits"], explicit["hits"]);
+    assert_eq!(absent["comes_to_mind"], explicit["comes_to_mind"]);
+    assert_eq!(with_extra["hits"], absent["hits"]);
+    assert_eq!(absent["hits"][0]["id"], id_a);
+}
+
+#[test]
+fn search_mode_missing_model_and_bogus_return_is_error() {
+    let mut server = test_server();
+    let expected_missing =
+        "search by meaning needs a model folder: pass --model <dir> or set AMEM_MODEL";
+
+    for (req_id, mode) in [(1, "hybrid"), (2, "meaning")] {
+        let resp = call_tool(
+            &mut server,
+            json!(req_id),
+            "memory_search",
+            json!({ "query": "notes", "mode": mode }),
+        );
+        assert!(resp.get("error").is_none());
+        assert_eq!(resp["result"]["isError"], true);
+        assert_eq!(resp["result"]["content"][0]["text"], expected_missing);
+    }
+
+    let bogus = call_tool(
+        &mut server,
+        json!(3),
+        "memory_search",
+        json!({ "query": "notes", "mode": "bogus" }),
+    );
+    assert!(bogus.get("error").is_none());
+    assert_eq!(bogus["result"]["isError"], true);
+    let bogus_text = bogus["result"]["content"][0]["text"]
+        .as_str()
+        .expect("bogus error text");
+    for allowed in ["keyword", "meaning", "hybrid"] {
+        assert!(
+            bogus_text.contains(allowed),
+            "expected '{allowed}' in error text: {bogus_text}"
+        );
+    }
+
+    let non_string = call_tool(
+        &mut server,
+        json!(4),
+        "memory_search",
+        json!({ "query": "notes", "mode": 42 }),
+    );
+    assert!(non_string.get("error").is_none());
+    assert_eq!(non_string["result"]["isError"], true);
+    let non_string_text = non_string["result"]["content"][0]["text"]
+        .as_str()
+        .expect("non-string mode error text");
+    for allowed in ["keyword", "meaning", "hybrid"] {
+        assert!(
+            non_string_text.contains(allowed),
+            "expected '{allowed}' in error text: {non_string_text}"
+        );
+    }
+}
+
+#[test]
+fn cli_model_flag_and_default_dir_resolution() {
+    assert!(crate::USAGE.contains("--model <dir>"));
+    assert!(
+        crate::resolve_db_path(["--help".to_string()])
+            .expect("help ok")
+            .is_none()
+    );
+
+    let (m, rest) = crate::split_flag(
+        ["--model", "models/p8", "--db", "x.db"].map(String::from),
+        "--model",
+    )
+    .expect("split --model");
+    assert_eq!(m.as_deref(), Some(std::path::Path::new("models/p8")));
+    assert_eq!(rest, ["--db", "x.db"]);
+
+    let (m_eq, rest_eq) =
+        crate::split_flag(["--model=models/p8".to_string()], "--model").expect("split --model=");
+    assert_eq!(m_eq.as_deref(), Some(std::path::Path::new("models/p8")));
+    assert!(rest_eq.is_empty());
+    assert!(crate::split_flag(["--model".to_string()], "--model").is_err());
+    assert!(crate::split_flag(["--model=".to_string()], "--model").is_err());
+
+    let root = std::env::temp_dir().join(format!(
+        "amem-mcp-model-res-{}-{}",
+        std::process::id(),
+        amem_core::now_ms()
+    ));
+    let fake_db = root.join("memory.db");
+    let default_model = root.join("models").join("potion-base-8M");
+
+    // Default model dir does not exist yet -> None.
+    assert_eq!(
+        crate::resolve_model_dir_with(None, None, || Some(fake_db.clone())),
+        None
+    );
+
+    // Create default model dir -> fallback finds it.
+    std::fs::create_dir_all(&default_model).expect("create default model dir");
+    assert_eq!(
+        crate::resolve_model_dir_with(None, None, || Some(fake_db.clone())),
+        Some(default_model.clone())
+    );
+    // Empty AMEM_MODEL falls through to default.
+    assert_eq!(
+        crate::resolve_model_dir_with(None, Some(std::path::PathBuf::new()), || Some(
+            fake_db.clone()
+        ),),
+        Some(default_model.clone())
+    );
+    // AMEM_MODEL overrides default; CLI --model overrides AMEM_MODEL.
+    let env_dir = std::path::PathBuf::from("env-model");
+    let cli_dir = std::path::PathBuf::from("cli-model");
+    assert_eq!(
+        crate::resolve_model_dir_with(None, Some(env_dir.clone()), || Some(fake_db.clone())),
+        Some(env_dir.clone())
+    );
+    assert_eq!(
+        crate::resolve_model_dir_with(Some(cli_dir.clone()), Some(env_dir), || Some(fake_db)),
+        Some(cli_dir)
+    );
+    assert_eq!(crate::resolve_model_dir_with(None, None, || None), None);
+
+    std::fs::remove_dir_all(&root).expect("cleanup temp model root");
+}
+
+#[cfg(feature = "semantic")]
+#[test]
+fn search_mode_meaning_and_hybrid_with_local_model() {
+    let model_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("data")
+        .join("models")
+        .join("potion-base-8M");
+    assert!(
+        model_dir.is_dir(),
+        "required local embedding model folder is missing: {}",
+        model_dir.display()
+    );
+
+    let mut server = test_server().with_model_dir(Some(model_dir));
+    assert!(
+        !server.has_loaded_embedder(),
+        "model must not be loaded at startup"
+    );
+
+    let vault_id = parse_tool_json(&call_tool(
+        &mut server,
+        json!(1),
+        "memory_add",
+        json!({ "body": "Obsidian vault is my long-term memory store" }),
+    ))["id"]
+        .as_i64()
+        .expect("vault_id");
+    let _chai_id = parse_tool_json(&call_tool(
+        &mut server,
+        json!(2),
+        "memory_add",
+        json!({ "body": "Recipe for masala chai" }),
+    ))["id"]
+        .as_i64()
+        .expect("chai_id");
+
+    let query = "where do I keep my notes";
+    let kw = parse_tool_json(&call_tool(
+        &mut server,
+        json!(3),
+        "memory_search",
+        json!({ "query": query, "mode": "keyword" }),
+    ));
+    assert_eq!(kw["mode"], "keyword");
+    let kw_hits = kw["hits"].as_array().expect("kw hits");
+    assert!(
+        kw_hits.iter().all(|h| h["id"] != vault_id),
+        "keyword mode should not return vault memory: {kw_hits:?}"
+    );
+    assert!(
+        !server.has_loaded_embedder(),
+        "keyword search must not trigger model load"
+    );
+
+    let meaning = parse_tool_json(&call_tool(
+        &mut server,
+        json!(4),
+        "memory_search",
+        json!({ "query": query, "mode": "meaning" }),
+    ));
+    assert_eq!(meaning["mode"], "meaning");
+    let sem_hits = meaning["hits"].as_array().expect("meaning hits");
+    assert!(!sem_hits.is_empty(), "meaning mode returned no hits");
+    assert_eq!(
+        sem_hits[0]["id"], vault_id,
+        "vault memory should rank first in meaning mode: {sem_hits:?}"
+    );
+    assert!(
+        meaning["comes_to_mind"]
+            .as_array()
+            .expect("comes_to_mind")
+            .iter()
+            .all(|s| s["id"] != vault_id)
+    );
+    assert!(
+        server.has_loaded_embedder(),
+        "model should be cached in Server after first semantic call"
+    );
+
+    let hybrid = parse_tool_json(&call_tool(
+        &mut server,
+        json!(5),
+        "memory_search",
+        json!({ "query": query, "mode": "hybrid" }),
+    ));
+    assert_eq!(hybrid["mode"], "hybrid");
+    let hyb_hits = hybrid["hits"].as_array().expect("hybrid hits");
+    assert!(!hyb_hits.is_empty(), "hybrid mode returned no hits");
+    assert_eq!(
+        hyb_hits[0]["id"], vault_id,
+        "vault memory should rank first in hybrid mode: {hyb_hits:?}"
+    );
+}
+
+#[cfg(feature = "semantic")]
+#[test]
+fn bad_model_dir_returns_tool_error_without_crashing() {
+    let missing =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("nonexistent-model-dir-t13");
+    let mut server = test_server().with_model_dir(Some(missing));
+    assert!(!server.has_loaded_embedder());
+
+    parse_tool_json(&call_tool(
+        &mut server,
+        json!(1),
+        "memory_add",
+        json!({ "title": "Note", "body": "Still searchable by keyword." }),
+    ));
+
+    let failed = call_tool(
+        &mut server,
+        json!(2),
+        "memory_search",
+        json!({ "query": "searchable", "mode": "meaning" }),
+    );
+    assert!(failed.get("error").is_none());
+    assert_eq!(failed["result"]["isError"], true);
+    assert!(!server.has_loaded_embedder());
+
+    // Server stays healthy after a model load failure.
+    let kw = parse_tool_json(&call_tool(
+        &mut server,
+        json!(3),
+        "memory_search",
+        json!({ "query": "searchable", "mode": "keyword" }),
+    ));
+    assert_eq!(kw["mode"], "keyword");
+    assert_eq!(kw["hits"].as_array().expect("hits").len(), 1);
+}
