@@ -23,6 +23,8 @@ claude mcp add active-memory -- "%LOCALAPPDATA%\Active Memory\amem-mcp.exe" --db
 
 MCP tools: `memory_search`, `memory_open` (records a use and returns what comes to mind), `memory_add`, `memory_link`, `memory_unlink` ("not related": removes the edge and stops it being relearned).
 
+**Notes folder as the source of truth:** `amem-mcp --import <folder>` (re)imports a markdown folder or Obsidian vault. It keeps ids and learned links for files it has seen before, and removes memories whose file is gone (deleted, renamed, or moved into a dot-folder). Start the server with `--vault <folder>` to enable `memory_write`, which writes `<folder>/<subfolder>/<title>.md` and indexes it in the same call (it refuses paths outside the folder).
+
 ## Build from source
 Needs Rust (the pinned stable MSVC toolchain installs itself from `rust-toolchain.toml`), Node 20+, and the MSVC build tools with the Windows SDK.
 

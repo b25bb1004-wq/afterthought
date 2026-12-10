@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "memory_add",
     "memory_link",
     "memory_unlink",
+    "memory_write",
 }
 
 
@@ -131,14 +132,14 @@ def run_session(proc: subprocess.Popen[str]) -> None:
     list_resp = recv_json(proc, "tools/list")
     assert list_resp.get("id") == 2, f"bad id: {list_resp}"
     tools = list_resp.get("result", {}).get("tools")
-    assert isinstance(tools, list) and len(tools) == 5, f"expected 5 tools: {list_resp}"
+    assert isinstance(tools, list) and len(tools) == 6, f"expected 6 tools: {list_resp}"
     names = {t.get("name") for t in tools if isinstance(t, dict)}
     assert names == EXPECTED_TOOLS, f"unexpected tool names: {names}"
     for tool in tools:
         assert isinstance(tool.get("description"), str) and tool["description"].strip(), f"empty description: {tool}"
         schema = tool.get("inputSchema")
         assert isinstance(schema, dict) and schema.get("type") == "object", f"bad inputSchema: {tool}"
-    report("tools/list", f"5 tools with valid schemas ({', '.join(sorted(names))})")
+    report("tools/list", f"6 tools with valid schemas ({', '.join(sorted(names))})")
 
     # 4. add 3 memories
     add_payloads = [
