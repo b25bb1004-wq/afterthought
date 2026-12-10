@@ -1,5 +1,12 @@
 import { api, pickDirectory } from "./api";
 import {
+  activationToTintStep,
+  CHIP_ENTRY_EASE,
+  normalizeActivation,
+  pickPrimaryChipReason,
+  truncateChips,
+} from "./chips";
+import {
   basename,
   findLearnedUpdates,
   formatImportSummary,
@@ -21,19 +28,12 @@ import {
 } from "./graph";
 import { createIcon, type IconName } from "./icons";
 import { plainSnippet, renderMarkdown } from "./markdown";
-import {
-  EASE_OUT,
-  motionOK,
-  safeAnimate,
-  SPRING_SMOOTH,
-  SPRING_SNAPPY,
-} from "./motion";
+import { motionOK, safeAnimate } from "./motion";
 import {
   createPaletteActions,
   filterPaletteActions,
   type PaletteAction,
 } from "./palette";
-import { SkyController, type FilamentKind, type Rect } from "./sky";
 import type {
   Edge,
   GraphData,
@@ -41,7 +41,6 @@ import type {
   McpConfig,
   Memory,
   MemorySummary,
-  Reason,
   SearchMode,
   Stats,
   Suggestion,
@@ -49,17 +48,20 @@ import type {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SEARCH_MODE_STORAGE_KEY = "afterthought.searchMode";
+const DRAWER_STORAGE_KEY = "afterthought.drawerOpen";
+const DRAWER_PUSH_MIN_WIDTH = 1100;
 const SEARCH_DEBOUNCE_MS = 150;
 const PALETTE_SEARCH_DEBOUNCE_MS = 60;
 const WIKILINK_PREVIEW_DELAY_MS = 350;
 const WIKILINK_PREVIEW_MAX_CHARS = 160;
+const NOTE_LOADING_DELAY_MS = 90;
 const DWELL_USE_MS = 5000;
 const POLL_INTERVAL_MS = 1500;
 const TRAIL_STALE_CHECK_MS = 30_000;
 const SESSION_WINDOW_MS = 30 * 60 * 1000;
 const RECENT_LIMIT = 60;
 const SEARCH_LIMIT = 30;
-const RECALL_LIMIT = 12;
+const RECALL_LIMIT = 16;
 const GRAPH_LIMIT = 120;
 const GRAPH_MIN_SCALE = 0.15;
 const GRAPH_FIT_MAX_SCALE = 3.0;
@@ -114,6 +116,8 @@ interface AppModel {
   modelDataDir: string;
   query: string;
   initialLoading: boolean;
+  noteLoading: boolean;
+  noteError: { id: number; message: string } | null;
   searching: boolean;
   listError: string | null;
   recent: MemorySummary[];
@@ -128,11 +132,13 @@ interface AppModel {
   neighbors: Edge[];
   neighborsForId: number | null;
   suggestions: Suggestion[];
+  recallExpanded: boolean;
   sessionTrail: SessionTrailEntry[];
   stats: Stats | null;
   lastImportDir: string | null;
   lastDataVersion: number | null;
-  recallDrawerOpen: boolean;
+  drawerOpen: boolean;
+  menuOpen: boolean;
   linkPickerOpen: boolean;
   pendingNavigation: (() => void) | null;
   lastModalTrigger: HTMLElement | null;
@@ -158,6 +164,8 @@ const state: AppModel = {
   modelDataDir: "<data dir>",
   query: "",
   initialLoading: true,
+  noteLoading: false,
+  noteError: null,
   searching: false,
   listError: null,
   recent: [],
@@ -172,11 +180,13 @@ const state: AppModel = {
   neighbors: [],
   neighborsForId: null,
   suggestions: [],
+  recallExpanded: false,
   sessionTrail: [],
   stats: null,
   lastImportDir: null,
   lastDataVersion: null,
-  recallDrawerOpen: false,
+  drawerOpen: false,
+  menuOpen: false,
   linkPickerOpen: false,
   pendingNavigation: null,
   lastModalTrigger: null,
@@ -198,6 +208,7 @@ const state: AppModel = {
 let searchTimer: number | null = null;
 let paletteSearchTimer: number | null = null;
 let previewTimer: number | null = null;
+let noteLoadingTimer: number | null = null;
 let dwellTimer: number | null = null;
 let toastTimer: number | null = null;
 let polling = false;
@@ -207,23 +218,12 @@ let previewSeq = 0;
 let openSeq = 0;
 let graphSeq = 0;
 
-let sky: SkyController | null = null;
 let previewTarget: HTMLButtonElement | null = null;
-let lastSegmentedGeom: { left: number; width: number } | null = null;
-let segmentedThumbAnim: Animation | null = null;
-let activeToastAnim: Animation | null = null;
-let paletteBackdropAnim: Animation | null = null;
-let palettePanelAnim: Animation | null = null;
-let paletteCloseSeq = 0;
-let lastAddedTrailId: number | null = null;
-let lastRecallContextKey = "";
-let lastSuggestionSignature = "";
-let lastRecallBarPct = new Map<number, number>();
+let lastRecallNoteId: number | null = null;
 
 let panState: { pointerId: number; lastX: number; lastY: number } | null = null;
 let renderedGraphEdges: RenderedGraphEdge[] = [];
 let renderedGraphNodes: RenderedGraphNode[] = [];
-let renderedEdgesGroup: SVGGElement | null = null;
 let renderedLabelsGroup: SVGGElement | null = null;
 let graphAdjacency = new Map<number, Set<number>>();
 let hoveredGraphNodeId: number | null = null;
@@ -247,17 +247,20 @@ function bySvgId<T extends SVGElement>(id: string): T {
 }
 
 const dom = {
-  brandIcon: byId<HTMLElement>("brand-icon"),
+  btnToggleDrawer: byId<HTMLButtonElement>("btn-toggle-drawer"),
   btnCommandPalette: byId<HTMLButtonElement>("btn-command-palette"),
   btnNew: byId<HTMLButtonElement>("btn-new"),
+  btnMenu: byId<HTMLButtonElement>("btn-menu"),
+  topbarMenu: byId<HTMLElement>("topbar-menu"),
   btnImport: byId<HTMLButtonElement>("btn-import"),
   btnResync: byId<HTMLButtonElement>("btn-resync"),
   btnConnect: byId<HTMLButtonElement>("btn-connect"),
   btnGraph: byId<HTMLButtonElement>("btn-graph"),
-  statsLine: byId<HTMLElement>("stats-line"),
-  btnToggleRecall: byId<HTMLButtonElement>("btn-toggle-recall"),
-  recallToggleCount: byId<HTMLElement>("recall-toggle-count"),
+  btnGraphLabel: byId<HTMLElement>("btn-graph-label"),
 
+  workspace: byId<HTMLElement>("workspace"),
+  drawerBackdrop: byId<HTMLElement>("drawer-backdrop"),
+  drawer: byId<HTMLElement>("drawer"),
   searchInput: byId<HTMLInputElement>("search-input"),
   btnClearSearch: byId<HTMLButtonElement>("btn-clear-search"),
   slotModeKeyword: byId<HTMLElement>("slot-mode-keyword"),
@@ -268,6 +271,7 @@ const dom = {
   btnModeHybrid: byId<HTMLButtonElement>("btn-mode-hybrid"),
   listError: byId<HTMLElement>("list-error"),
   listErrorText: byId<HTMLElement>("list-error-text"),
+  btnListErrorRetry: byId<HTMLButtonElement>("btn-list-error-retry"),
   btnListErrorAction: byId<HTMLButtonElement>("btn-list-error-action"),
   listHeading: byId<HTMLElement>("list-heading"),
   listCount: byId<HTMLElement>("list-count"),
@@ -275,50 +279,57 @@ const dom = {
   listLoading: byId<HTMLElement>("list-loading"),
   memoryList: byId<HTMLUListElement>("memory-list"),
   listEmpty: byId<HTMLElement>("list-empty"),
+  statsLine: byId<HTMLElement>("stats-line"),
 
-  centerPane: byId<HTMLElement>("center-pane"),
-  skyCanvas: byId<HTMLCanvasElement>("sky-canvas"),
-  sessionTrail: byId<HTMLElement>("session-trail"),
-  sessionTrailChips: byId<HTMLElement>("session-trail-chips"),
+  editorScroll: byId<HTMLElement>("editor-scroll"),
+  noteLoading: byId<HTMLElement>("note-loading"),
   workspaceError: byId<HTMLElement>("workspace-error"),
   workspaceErrorMsg: byId<HTMLElement>("workspace-error-msg"),
   btnRetryInit: byId<HTMLButtonElement>("btn-retry-init"),
+  noteError: byId<HTMLElement>("note-error"),
+  noteErrorMsg: byId<HTMLElement>("note-error-msg"),
+  btnRetryNote: byId<HTMLButtonElement>("btn-retry-note"),
 
   emptyState: byId<HTMLElement>("empty-state"),
   emptyTitle: byId<HTMLElement>("empty-title"),
   emptyLead: byId<HTMLElement>("empty-lead"),
   emptyImport: byId<HTMLButtonElement>("empty-import"),
   emptyNew: byId<HTMLButtonElement>("empty-new"),
-  emptyConnect: byId<HTMLButtonElement>("empty-connect"),
 
   editorView: byId<HTMLElement>("editor-view"),
-  noteSheet: byId<HTMLElement>("note-sheet"),
-  editorScroll: byId<HTMLElement>("editor-scroll"),
-  editorDoc: byId<HTMLElement>("editor-doc"),
   unsavedBanner: byId<HTMLElement>("unsaved-banner"),
   btnGuardSave: byId<HTMLButtonElement>("btn-guard-save"),
   btnGuardDiscard: byId<HTMLButtonElement>("btn-guard-discard"),
   btnGuardCancel: byId<HTMLButtonElement>("btn-guard-cancel"),
+  sessionTrail: byId<HTMLElement>("session-trail"),
+  sessionTrailItems: byId<HTMLElement>("session-trail-items"),
+
+  readContent: byId<HTMLElement>("read-content"),
+  readTitle: byId<HTMLElement>("read-title"),
   editorMeta: byId<HTMLElement>("editor-meta"),
-  unsavedMarker: byId<HTMLElement>("unsaved-marker"),
   btnEdit: byId<HTMLButtonElement>("btn-edit"),
-  btnSave: byId<HTMLButtonElement>("btn-save"),
-  btnCancelEdit: byId<HTMLButtonElement>("btn-cancel-edit"),
-  btnDiscardDraft: byId<HTMLButtonElement>("btn-discard-draft"),
   btnDelete: byId<HTMLButtonElement>("btn-delete"),
   deleteConfirm: byId<HTMLElement>("delete-confirm"),
   btnDeleteConfirm: byId<HTMLButtonElement>("btn-delete-confirm"),
   btnDeleteCancel: byId<HTMLButtonElement>("btn-delete-cancel"),
-  readContent: byId<HTMLElement>("read-content"),
-  readTitle: byId<HTMLElement>("read-title"),
   readBody: byId<HTMLElement>("read-body"),
   readEmpty: byId<HTMLElement>("read-empty"),
+
   editContent: byId<HTMLElement>("edit-content"),
   editorTitle: byId<HTMLInputElement>("editor-title"),
+  editMeta: byId<HTMLElement>("edit-meta"),
+  unsavedMarker: byId<HTMLElement>("unsaved-marker"),
+  btnSave: byId<HTMLButtonElement>("btn-save"),
+  btnCancelEdit: byId<HTMLButtonElement>("btn-cancel-edit"),
+  btnDiscardDraft: byId<HTMLButtonElement>("btn-discard-draft"),
   editorBodyWrap: byId<HTMLElement>("editor-body-wrap"),
   editorBody: byId<HTMLTextAreaElement>("editor-body"),
 
-  connectionsSection: byId<HTMLElement>("connections-section"),
+  comesToMind: byId<HTMLElement>("comes-to-mind"),
+  recallChips: byId<HTMLElement>("recall-chips"),
+  recallEmpty: byId<HTMLElement>("recall-empty"),
+
+  connectionsSection: byId<HTMLDetailsElement>("connections-section"),
   connectionsCount: byId<HTMLElement>("connections-count"),
   btnAddLink: byId<HTMLButtonElement>("btn-add-link"),
   linkPicker: byId<HTMLElement>("link-picker"),
@@ -329,26 +340,17 @@ const dom = {
   connectionsEmpty: byId<HTMLElement>("connections-empty"),
 
   graphView: byId<HTMLElement>("graph-view"),
-  graphScopeSegmented: byId<HTMLElement>("graph-scope-segmented"),
-  graphScopeThumb: byId<HTMLElement>("graph-scope-thumb"),
   btnGraphAround: byId<HTMLButtonElement>("btn-graph-around"),
   btnGraphMostUsed: byId<HTMLButtonElement>("btn-graph-most-used"),
   graphMeta: byId<HTMLElement>("graph-meta"),
   btnGraphZoomOut: byId<HTMLButtonElement>("btn-graph-zoom-out"),
   btnGraphZoomIn: byId<HTMLButtonElement>("btn-graph-zoom-in"),
   btnGraphFit: byId<HTMLButtonElement>("btn-graph-fit"),
+  btnCloseGraph: byId<HTMLButtonElement>("btn-close-graph"),
   graphSvg: bySvgId<SVGSVGElement>("graph-svg"),
   graphViewport: bySvgId<SVGGElement>("graph-viewport"),
   graphEmpty: byId<HTMLElement>("graph-empty"),
   graphHint: byId<HTMLElement>("graph-hint"),
-
-  recallBackdrop: byId<HTMLElement>("recall-backdrop"),
-  recallPane: byId<HTMLElement>("recall-pane"),
-  recallCount: byId<HTMLElement>("recall-count"),
-  btnCloseRecall: byId<HTMLButtonElement>("btn-close-recall"),
-  recallContext: byId<HTMLElement>("recall-context"),
-  recallList: byId<HTMLUListElement>("recall-list"),
-  recallEmpty: byId<HTMLElement>("recall-empty"),
 
   wikilinkPreview: byId<HTMLElement>("wikilink-preview"),
   wikilinkPreviewTitle: byId<HTMLElement>("wikilink-preview-title"),
@@ -394,6 +396,42 @@ function saveSearchMode(mode: SearchMode): void {
   }
 }
 
+function loadSavedDrawerOpen(): boolean {
+  try {
+    return window.localStorage.getItem(DRAWER_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveDrawerOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(DRAWER_STORAGE_KEY, String(open));
+  } catch {
+    // Storage may be unavailable in restricted contexts; non-fatal.
+  }
+}
+
+function isDrawerOverlayViewport(): boolean {
+  return window.innerWidth < DRAWER_PUSH_MIN_WIDTH;
+}
+
+function applyDrawerState(): void {
+  dom.drawer.hidden = !state.drawerOpen;
+  dom.drawerBackdrop.hidden = !state.drawerOpen;
+  dom.workspace.classList.toggle("is-drawer-open", state.drawerOpen);
+  dom.btnToggleDrawer.setAttribute("aria-expanded", String(state.drawerOpen));
+}
+
+function setDrawerOpen(open: boolean, focusSearch = false): void {
+  state.drawerOpen = open;
+  saveDrawerOpen(open);
+  applyDrawerState();
+  if (open && focusSearch) {
+    dom.searchInput.focus();
+  }
+}
+
 function parentDir(filePath: string): string {
   const trimmed = filePath.trim();
   if (!trimmed) return "<data dir>";
@@ -403,10 +441,8 @@ function parentDir(filePath: string): string {
 }
 
 function mountStaticIcons(): void {
-  dom.brandIcon.appendChild(createIcon("brand", 16));
   dom.btnClearSearch.appendChild(createIcon("x", 14));
   dom.btnCloseLinkPicker.appendChild(createIcon("x", 14));
-  dom.btnCloseRecall.appendChild(createIcon("x", 16));
   dom.btnCloseModal.appendChild(createIcon("x", 16));
   dom.btnGraphZoomOut.appendChild(createIcon("minus", 14));
   dom.btnGraphZoomIn.appendChild(createIcon("plus", 14));
@@ -416,14 +452,14 @@ function mountStaticIcons(): void {
     const name = holder.dataset.icon as IconName | undefined;
     if (!name) continue;
     let size = 15;
-    if (holder.classList.contains("session-trail-info")) {
-      size = 13;
-    } else if (holder.parentElement?.classList.contains("topbar-icon-btn")) {
-      size = 16;
+    if (holder.parentElement?.classList.contains("topbar-icon-btn")) {
+      size = 17;
     } else if (holder.classList.contains("palette-search-icon")) {
       size = 16;
-    } else if (holder.classList.contains("workspace-error-icon")) {
-      size = 24;
+    } else if (holder.classList.contains("connections-chevron")) {
+      size = 14;
+    } else if (holder.parentElement?.classList.contains("quiet-icon-btn")) {
+      size = 15;
     }
     holder.appendChild(createIcon(name, size));
   }
@@ -431,78 +467,6 @@ function mountStaticIcons(): void {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-function reasonKindTone(reason: Reason): FilamentKind {
-  if (reason.kind === "used_together") return "learned";
-  if (reason.kind === "linked") return "linked";
-  return "via";
-}
-
-function createReasonTag(iconName: IconName, text: string, tone: FilamentKind): HTMLSpanElement {
-  const tag = document.createElement("span");
-  tag.className = `reason-tag reason-tag-${tone}`;
-  tag.title = text;
-
-  const iconWrap = document.createElement("span");
-  iconWrap.className = "reason-tag-icon";
-  iconWrap.appendChild(createIcon(iconName, 12));
-
-  const label = document.createElement("span");
-  label.className = "reason-tag-text";
-  label.textContent = text;
-
-  tag.appendChild(iconWrap);
-  tag.appendChild(label);
-  return tag;
-}
-
-function reasonIconName(reason: Reason): IconName {
-  switch (reason.kind) {
-    case "used_together":
-      return "spark";
-    case "linked":
-      return "link";
-    case "via":
-      return "arrowRight";
-    default:
-      return "search";
-  }
-}
-
-function createLearnedWireSvg(): { svg: SVGSVGElement; line: SVGLineElement } {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "toast-wire-svg");
-  svg.setAttribute("width", "34");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("viewBox", "0 0 34 14");
-  svg.setAttribute("aria-hidden", "true");
-
-  const line = document.createElementNS(SVG_NS, "line");
-  line.setAttribute("class", "toast-wire-line");
-  line.setAttribute("x1", "7");
-  line.setAttribute("y1", "7");
-  line.setAttribute("x2", "27");
-  line.setAttribute("y2", "7");
-  line.setAttribute("stroke-dasharray", "20");
-  line.setAttribute("stroke-dashoffset", "0");
-
-  const dotL = document.createElementNS(SVG_NS, "circle");
-  dotL.setAttribute("class", "toast-wire-dot");
-  dotL.setAttribute("cx", "4");
-  dotL.setAttribute("cy", "7");
-  dotL.setAttribute("r", "3");
-
-  const dotR = document.createElementNS(SVG_NS, "circle");
-  dotR.setAttribute("class", "toast-wire-dot");
-  dotR.setAttribute("cx", "30");
-  dotR.setAttribute("cy", "7");
-  dotR.setAttribute("r", "3");
-
-  svg.appendChild(line);
-  svg.appendChild(dotL);
-  svg.appendChild(dotR);
-  return { svg, line };
 }
 
 function showToast(
@@ -513,18 +477,11 @@ function showToast(
     window.clearTimeout(toastTimer);
     toastTimer = null;
   }
-  activeToastAnim?.cancel();
-  activeToastAnim = null;
 
   dom.statusToast.replaceChildren();
   dom.statusToast.dataset.tone = tone;
 
-  let wireLine: SVGLineElement | null = null;
-  if (tone === "learned") {
-    const wire = createLearnedWireSvg();
-    wireLine = wire.line;
-    dom.statusToast.appendChild(wire.svg);
-  } else if (tone === "error") {
+  if (tone === "error") {
     dom.statusToast.appendChild(createIcon("alert", 15));
   }
 
@@ -534,27 +491,6 @@ function showToast(
   dom.statusToast.appendChild(textSpan);
   dom.statusToast.hidden = false;
 
-  if (motionOK()) {
-    activeToastAnim = safeAnimate(
-      dom.statusToast,
-      [
-        { opacity: 0, transform: "translateX(-50%) translateY(14px)" },
-        { opacity: 1, transform: "translateX(-50%) translateY(0)" },
-      ],
-      {
-        duration: tone === "learned" ? 300 : 200,
-        easing: EASE_OUT,
-      },
-    );
-    if (wireLine) {
-      safeAnimate(
-        wireLine,
-        [{ strokeDashoffset: 20 }, { strokeDashoffset: 0 }],
-        { duration: 400, easing: EASE_OUT },
-      );
-    }
-  }
-
   const duration = tone === "error" ? 5000 : tone === "learned" ? 4200 : 3200;
   toastTimer = window.setTimeout(() => {
     dom.statusToast.hidden = true;
@@ -562,56 +498,31 @@ function showToast(
   }, duration);
 }
 
-/* Sky sync */
+/* Top bar kebab menu */
 
-function getNoteSheetRect(): Rect | null {
-  if (state.graphOpen || dom.editorView.hidden) {
-    return null;
-  }
-  const stage = dom.centerPane.getBoundingClientRect();
-  const sheet = dom.noteSheet.getBoundingClientRect();
-  if (sheet.width <= 0 || sheet.height <= 0 || stage.width <= 0 || stage.height <= 0) {
-    return null;
-  }
-  return {
-    x: sheet.left - stage.left,
-    y: sheet.top - stage.top,
-    width: sheet.width,
-    height: sheet.height,
-  };
+function getEnabledMenuItems(): HTMLButtonElement[] {
+  return Array.from(
+    dom.topbarMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
+  );
 }
 
-function syncSky(animate: boolean): void {
-  if (!sky) return;
-  sky.setPaused(state.graphOpen);
-  const emptyVault =
-    !state.initialLoading &&
-    (state.stats?.memories ?? 0) === 0 &&
-    !state.openMemory &&
-    !state.isNewDraft;
-  sky.setData({
-    openNote: state.openMemory
-      ? { id: state.openMemory.id, title: state.openMemory.title }
-      : null,
-    suggestions: state.suggestions.map((s) => ({
-      id: s.id,
-      title: s.title,
-      activation: s.activation,
-      reasons: s.reasons,
-    })),
-    emptyVault,
-    animate,
-  });
+function openMenu(focusFirst = false): void {
+  state.menuOpen = true;
+  dom.topbarMenu.hidden = false;
+  dom.btnMenu.setAttribute("aria-expanded", "true");
+  if (focusFirst) {
+    const items = getEnabledMenuItems();
+    items[0]?.focus();
+  }
 }
 
-function setCrossHover(memoryId: number | null, syncToSky = true): void {
-  const cards = Array.from(dom.recallList.querySelectorAll<HTMLElement>(".suggestion-card"));
-  for (const card of cards) {
-    const cardId = Number(card.dataset.id);
-    card.classList.toggle("is-linked-hover", memoryId !== null && cardId === memoryId);
-  }
-  if (syncToSky) {
-    sky?.setHoveredId(memoryId);
+function closeMenu(restoreFocus = false): void {
+  if (!state.menuOpen) return;
+  state.menuOpen = false;
+  dom.topbarMenu.hidden = true;
+  dom.btnMenu.setAttribute("aria-expanded", "false");
+  if (restoreFocus) {
+    dom.btnMenu.focus();
   }
 }
 
@@ -680,22 +591,20 @@ function renderListError(): void {
     return;
   }
   dom.listError.hidden = false;
-  dom.listErrorText.textContent = state.listError;
+  dom.listErrorText.textContent = `Search failed: ${state.listError}`;
   dom.btnListErrorAction.hidden = state.searchMode === "keyword";
 }
 
 function renderEmptyState(): void {
   const total = state.stats?.memories ?? 0;
   if (total === 0) {
-    dom.emptyState.dataset.emptyVault = "true";
-    dom.emptyTitle.textContent = "Your first note will be the first star.";
+    dom.emptyTitle.textContent = "Your memory is empty.";
     dom.emptyLead.textContent =
-      "Notes stay local on this machine and surface related memories as you read, write, and search.";
+      "Notes stay local on this machine and surface related memories as you read and write.";
   } else {
-    dom.emptyState.dataset.emptyVault = "false";
-    dom.emptyTitle.textContent = "Afterthought";
+    dom.emptyTitle.textContent = "No note open.";
     dom.emptyLead.textContent =
-      "Open a note from the list to light up its constellation, or start writing a new memory.";
+      "Press Ctrl+K to jump to a note, open the library with Ctrl+\\, or start writing.";
   }
 }
 
@@ -739,6 +648,13 @@ function scheduleDwellUse(memoryId: number): void {
     dwellTimer = null;
     void recordUseIfCurrent(memoryId);
   }, DWELL_USE_MS);
+}
+
+function clearNoteLoadingTimer(): void {
+  if (noteLoadingTimer !== null) {
+    window.clearTimeout(noteLoadingTimer);
+    noteLoadingTimer = null;
+  }
 }
 
 async function syncDataVersion(): Promise<void> {
@@ -814,7 +730,10 @@ async function showWikilinkPreview(
   const cardRect = dom.wikilinkPreview.getBoundingClientRect();
   const margin = 12;
   let top = linkRect.bottom + 8;
-  if (top + cardRect.height > window.innerHeight - margin && linkRect.top - cardRect.height - 8 >= margin) {
+  if (
+    top + cardRect.height > window.innerHeight - margin &&
+    linkRect.top - cardRect.height - 8 >= margin
+  ) {
     top = linkRect.top - cardRect.height - 8;
   }
   const left = Math.max(
@@ -823,15 +742,6 @@ async function showWikilinkPreview(
   );
   dom.wikilinkPreview.style.left = `${left.toFixed(1)}px`;
   dom.wikilinkPreview.style.top = `${top.toFixed(1)}px`;
-
-  safeAnimate(
-    dom.wikilinkPreview,
-    [
-      { opacity: 0, transform: "translateY(-4px)" },
-      { opacity: 1, transform: "translateY(0)" },
-    ],
-    { duration: 140, easing: EASE_OUT },
-  );
 }
 
 function scheduleWikilinkPreview(btn: HTMLButtonElement): void {
@@ -852,7 +762,7 @@ function scheduleWikilinkPreview(btn: HTMLButtonElement): void {
   }, WIKILINK_PREVIEW_DELAY_MS);
 }
 
-/* Session trail */
+/* Session trail (one quiet line, only when 2+ items) */
 
 function recordSessionTrail(id: number, title: string): void {
   const existingIdx = state.sessionTrail.findIndex((entry) => entry.id === id);
@@ -860,11 +770,7 @@ function recordSessionTrail(id: number, title: string): void {
     state.sessionTrail.splice(existingIdx, 1);
   }
   state.sessionTrail.push({ id, title, usedAt: Date.now() });
-  lastAddedTrailId = id;
   renderSessionTrail();
-  lastAddedTrailId = null;
-  dom.sessionTrailChips.scrollLeft = dom.sessionTrailChips.scrollWidth;
-  sky?.refreshLayout();
 }
 
 function updateSessionTrailTitle(id: number, title: string): void {
@@ -880,36 +786,34 @@ function removeFromSessionTrail(id: number): void {
   state.sessionTrail = state.sessionTrail.filter((e) => e.id !== id);
   if (state.sessionTrail.length !== before) {
     renderSessionTrail();
-    sky?.refreshLayout();
   }
 }
 
 function renderSessionTrail(): void {
-  if (state.sessionTrail.length === 0) {
+  if (state.sessionTrail.length < 2 || state.graphOpen) {
     dom.sessionTrail.hidden = true;
-    dom.sessionTrailChips.replaceChildren();
+    dom.sessionTrailItems.replaceChildren();
     return;
   }
 
   dom.sessionTrail.hidden = false;
-  dom.sessionTrailChips.replaceChildren();
+  dom.sessionTrailItems.replaceChildren();
   const now = Date.now();
-  const openId = !state.graphOpen ? (state.openMemory?.id ?? null) : null;
+  const openId = state.openMemory?.id ?? null;
 
   state.sessionTrail.forEach((entry, idx) => {
-    const stale = now - entry.usedAt > SESSION_WINDOW_MS;
-    let connector: HTMLSpanElement | null = null;
     if (idx > 0) {
-      const prevStale = now - state.sessionTrail[idx - 1].usedAt > SESSION_WINDOW_MS;
-      connector = document.createElement("span");
-      connector.className = !stale && !prevStale ? "trail-connector is-fresh" : "trail-connector";
-      connector.setAttribute("aria-hidden", "true");
-      dom.sessionTrailChips.appendChild(connector);
+      const arrow = document.createElement("span");
+      arrow.className = "trail-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "\u2192";
+      dom.sessionTrailItems.appendChild(arrow);
     }
 
+    const stale = now - entry.usedAt > SESSION_WINDOW_MS;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = stale ? "trail-chip is-stale" : "trail-chip";
+    btn.className = stale ? "trail-link is-stale" : "trail-link";
     btn.textContent = entry.title;
     btn.title = stale
       ? "Older than 30 min: no longer links with new uses"
@@ -920,25 +824,7 @@ function renderSessionTrail(): void {
     btn.addEventListener("click", () => {
       guardUnsaved(() => void openMemoryById(entry.id));
     });
-    dom.sessionTrailChips.appendChild(btn);
-
-    if (entry.id === lastAddedTrailId && motionOK()) {
-      if (connector) {
-        safeAnimate(
-          connector,
-          [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
-          { duration: 180, easing: EASE_OUT },
-        );
-      }
-      safeAnimate(
-        btn,
-        [
-          { opacity: 0, transform: "translateX(12px)" },
-          { opacity: 1, transform: "translateX(0)" },
-        ],
-        { duration: 220, easing: EASE_OUT },
-      );
-    }
+    dom.sessionTrailItems.appendChild(btn);
   });
 }
 
@@ -1035,9 +921,6 @@ function renderStats(): void {
   const text = state.stats ? formatStats(state.stats) : "";
   dom.statsLine.textContent = text;
   renderEmptyState();
-  if (!state.openMemory && !state.isNewDraft) {
-    syncSky(false);
-  }
 }
 
 function renderResyncButton(): void {
@@ -1070,14 +953,14 @@ function renderList(): void {
   if (state.initialLoading) {
     dom.memoryList.hidden = true;
     dom.listEmpty.hidden = true;
-    dom.listCount.textContent = "…";
+    dom.listCount.textContent = "...";
     return;
   }
   dom.memoryList.hidden = false;
 
   const items = currentListItems();
   dom.listHeading.textContent = state.mode === "search" ? "Results" : "Recent";
-  dom.listCount.textContent = state.searching ? "…" : String(items.length);
+  dom.listCount.textContent = state.searching ? "..." : String(items.length);
   dom.btnClearSearch.hidden = state.query.length === 0;
 
   if (state.activeListIndex >= items.length) {
@@ -1102,6 +985,9 @@ function renderList(): void {
       btn.textContent = `Create "${state.query.trim()}"`;
       btn.addEventListener("click", () => {
         const title = state.query.trim();
+        if (isDrawerOverlayViewport()) {
+          setDrawerOpen(false);
+        }
         guardUnsaved(() => startNewDraft(title));
       });
       dom.listEmpty.appendChild(btn);
@@ -1154,6 +1040,9 @@ function renderList(): void {
 
     btn.addEventListener("click", () => {
       state.activeListIndex = index;
+      if (isDrawerOverlayViewport()) {
+        setDrawerOpen(false);
+      }
       guardUnsaved(() => void openMemoryById(item.id));
     });
 
@@ -1186,25 +1075,57 @@ function syncActiveListDescendant(moveFocus: boolean): void {
   }
 }
 
-function renderEditorMeta(): void {
+/* Meta line with Geist Mono for numbers */
+
+function appendNumberedText(target: HTMLElement, text: string): void {
+  const re = /(\d+[mhd]?)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      target.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const span = document.createElement("span");
+    span.className = "meta-num";
+    span.textContent = match[0];
+    target.appendChild(span);
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    target.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function populateMetaElement(target: HTMLElement): void {
+  target.replaceChildren();
   if (state.isNewDraft) {
-    dom.editorMeta.textContent = "New memory draft";
+    target.textContent = "New memory draft";
+    target.title = "";
     return;
   }
   const m = state.openMemory;
   if (!m) {
-    dom.editorMeta.textContent = "";
+    target.title = "";
     return;
   }
-  const parts = [
-    `${m.uses} ${m.uses === 1 ? "use" : "uses"}`,
-    `Updated ${formatRelativeTime(m.updated_at)}`,
-  ];
+
+  const usesSpan = document.createElement("span");
+  usesSpan.className = "meta-num";
+  usesSpan.textContent = String(m.uses);
+  target.appendChild(usesSpan);
+  target.appendChild(
+    document.createTextNode(` ${m.uses === 1 ? "use" : "uses"} \u00B7 Updated `),
+  );
+  appendNumberedText(target, formatRelativeTime(m.updated_at));
   if (m.source) {
-    parts.push(basename(m.source));
+    target.appendChild(document.createTextNode(` \u00B7 ${basename(m.source)}`));
   }
-  dom.editorMeta.textContent = parts.join(" \u00B7 ");
-  dom.editorMeta.title = m.source ?? "";
+  target.title = m.source ?? "";
+}
+
+function renderEditorMeta(): void {
+  populateMetaElement(dom.editorMeta);
+  populateMetaElement(dom.editMeta);
 }
 
 function renderReadView(): void {
@@ -1225,45 +1146,58 @@ function renderReadView(): void {
 
 function renderEditorShell(): void {
   dom.btnGraph.setAttribute("aria-pressed", String(state.graphOpen));
+  dom.btnGraphLabel.textContent = state.graphOpen ? "Exit graph view" : "Graph view";
 
   if (state.graphOpen) {
     hideWikilinkPreview();
-    dom.emptyState.hidden = true;
-    dom.editorView.hidden = true;
+    dom.editorScroll.hidden = true;
     dom.graphView.hidden = false;
-    renderSessionTrail();
-    sky?.setPaused(true);
     return;
   }
 
   dom.graphView.hidden = true;
-  lastSegmentedGeom = null;
-  sky?.setPaused(false);
-  const open = isEditorOpen();
-  const hasFatalError = !dom.workspaceError.hidden;
-  dom.emptyState.hidden = open || hasFatalError;
-  dom.editorView.hidden = !open || hasFatalError;
-  renderSessionTrail();
+  dom.editorScroll.hidden = false;
 
-  if (!open) {
+  const hasBootError = !dom.workspaceError.hidden;
+  const hasNoteError = state.noteError !== null;
+  const showSkeleton = state.initialLoading || state.noteLoading;
+
+  dom.noteLoading.hidden = !showSkeleton || hasBootError;
+  dom.noteError.hidden = !hasNoteError || showSkeleton || hasBootError;
+  if (state.noteError) {
+    dom.noteErrorMsg.textContent = state.noteError.message;
+  }
+
+  const open = isEditorOpen();
+  const blockContent = hasBootError || hasNoteError || showSkeleton;
+  dom.emptyState.hidden = open || blockContent;
+  dom.editorView.hidden = !open || blockContent;
+
+  if (blockContent || !open) {
     hideWikilinkPreview();
-    clearUnsavedGuard();
-    closeDeleteConfirm();
-    closeLinkPicker();
-    renderEmptyState();
-    sky?.refreshLayout();
+    if (!open) {
+      clearUnsavedGuard();
+      closeDeleteConfirm();
+      closeLinkPicker();
+      renderEmptyState();
+    }
     return;
   }
+
+  renderSessionTrail();
 
   const editing = state.editorMode === "edit";
   dom.readContent.hidden = editing;
   dom.editContent.hidden = !editing;
   dom.btnEdit.hidden = editing || state.isNewDraft;
+  dom.btnDelete.hidden = editing || state.isNewDraft || !dom.deleteConfirm.hidden;
   dom.btnSave.hidden = !editing;
   dom.btnCancelEdit.hidden = !editing || state.isNewDraft;
-  dom.btnDelete.hidden = state.isNewDraft || !dom.deleteConfirm.hidden;
   dom.btnDiscardDraft.hidden = !state.isNewDraft;
-  dom.connectionsSection.hidden = state.isNewDraft;
+
+  const showAssociations = !state.isNewDraft && state.openMemory !== null;
+  dom.comesToMind.hidden = !showAssociations;
+  dom.connectionsSection.hidden = !showAssociations;
 
   if (editing) {
     hideWikilinkPreview();
@@ -1278,48 +1212,6 @@ function renderEditorShell(): void {
   }
   renderEditorMeta();
   updateDirtyUi();
-  sky?.refreshLayout();
-}
-
-type DocumentWithVT = Document & {
-  startViewTransition?: (callback: () => void) => { finished: Promise<void> };
-};
-
-function transitionNoteContent(updateDom: () => void): void {
-  if (!motionOK()) {
-    updateDom();
-    return;
-  }
-
-  const docWithVT = document as DocumentWithVT;
-  if (typeof docWithVT.startViewTransition === "function" && !dom.editorView.hidden) {
-    dom.editorScroll.classList.add("is-note-transitioning");
-    try {
-      const vt = docWithVT.startViewTransition(() => {
-        updateDom();
-      });
-      void vt.finished
-        .catch(() => {
-          // Rapid note switches can skip an in-flight transition; non-fatal.
-        })
-        .finally(() => {
-          dom.editorScroll.classList.remove("is-note-transitioning");
-        });
-      return;
-    } catch {
-      dom.editorScroll.classList.remove("is-note-transitioning");
-    }
-  }
-
-  updateDom();
-  safeAnimate(
-    dom.editorDoc,
-    [
-      { opacity: 0, transform: "translateY(6px)" },
-      { opacity: 1, transform: "translateY(0)" },
-    ],
-    { duration: 200, easing: EASE_OUT },
-  );
 }
 
 function enterEditMode(): void {
@@ -1354,10 +1246,12 @@ function openDeleteConfirm(): void {
 
 function closeDeleteConfirm(): void {
   dom.deleteConfirm.hidden = true;
-  if (state.openMemory && !state.isNewDraft) {
+  if (state.openMemory && !state.isNewDraft && state.editorMode === "read") {
     dom.btnDelete.hidden = false;
   }
 }
+
+/* Connections (collapsed disclosure) */
 
 function renderConnections(): void {
   const groups = groupConnections(state.neighbors);
@@ -1382,25 +1276,26 @@ function renderConnections(): void {
     meta.className = "conn-meta";
 
     if (group.linkEdge) {
-      meta.appendChild(createReasonTag("link", "Linked", "linked"));
+      const linked = document.createElement("span");
+      linked.className = "conn-badge";
+      linked.textContent = "Linked";
+      meta.appendChild(linked);
     }
 
     if (group.hebbEdge) {
-      const learnedTag = createReasonTag(
-        "spark",
-        `Learned ${formatWeight(group.hebbEdge.weight)} \u00B7 ${group.hebbEdge.count}x`,
-        "learned",
-      );
-      learnedTag.title = "Learned from co-use (effective weight and count)";
-      meta.appendChild(learnedTag);
+      const learned = document.createElement("span");
+      learned.className = "conn-badge conn-badge-learned mono-num";
+      learned.textContent = `Learned ${formatWeight(group.hebbEdge.weight)} \u00B7 ${group.hebbEdge.count}x`;
+      learned.title = "Learned from co-use (effective weight and count)";
+      meta.appendChild(learned);
     }
 
     const unlinkBtn = document.createElement("button");
     unlinkBtn.type = "button";
-    unlinkBtn.className = "icon-btn icon-btn-danger";
+    unlinkBtn.className = "icon-btn icon-btn-danger conn-unlink";
     unlinkBtn.setAttribute("aria-label", `Unlink ${group.otherTitle}`);
     unlinkBtn.title = "Not related (unlink)";
-    unlinkBtn.appendChild(createIcon("x", 14));
+    unlinkBtn.appendChild(createIcon("x", 13));
     unlinkBtn.addEventListener("click", () => {
       void handleUnlink(group.other, group.otherTitle);
     });
@@ -1469,265 +1364,145 @@ function closeLinkPicker(): void {
   dom.btnAddLink.setAttribute("aria-expanded", "false");
 }
 
-/* Comes to mind list (synced with the sky stars) */
+/* Comes to mind chips (inline under the note body, 4-step tint, max 8 + Show more) */
 
-function renderRecall(drawLearnedIds?: ReadonlySet<number>): void {
+function renderRecall(drawLearnedIds?: ReadonlySet<number>, allowEntryAnim = true): void {
+  const openId = state.openMemory?.id ?? null;
+  const isNewNote = openId !== lastRecallNoteId;
+  if (isNewNote) {
+    state.recallExpanded = false;
+    lastRecallNoteId = openId;
+  }
+
   const items = state.suggestions;
-  dom.recallCount.textContent = String(items.length);
-  dom.recallToggleCount.textContent = String(items.length);
-
-  if (state.openMemory) {
-    dom.recallContext.textContent = `Related to "${state.openMemory.title}"`;
-  } else if (state.query.trim()) {
-    dom.recallContext.textContent = `From search "${state.query.trim()}"`;
-  } else {
-    dom.recallContext.textContent = "From your links and what you use together";
-  }
-
-  const contextKey = state.openMemory
-    ? `open:${state.openMemory.id}`
-    : state.query.trim()
-      ? `query:${state.query.trim()}`
-      : "empty";
-  const suggestionSig = `${contextKey}|${items.map((s) => s.id).join(",")}`;
-  const isSameOpenNote = state.openMemory !== null && contextKey === lastRecallContextKey;
-  const suggestionsChanged = suggestionSig !== lastSuggestionSignature;
-
-  const firstTopById = new Map<number, number>();
-  const prevPctById = new Map(lastRecallBarPct);
-  if (isSameOpenNote) {
-    const existingCards = Array.from(
-      dom.recallList.querySelectorAll<HTMLElement>(".suggestion-card"),
-    );
-    for (const card of existingCards) {
-      const id = Number(card.dataset.id);
-      if (Number.isFinite(id)) {
-        firstTopById.set(id, card.getBoundingClientRect().top);
-      }
-    }
-  }
-
-  dom.recallList.replaceChildren();
-  const nextPctById = new Map<number, number>();
+  dom.recallChips.replaceChildren();
 
   if (items.length === 0) {
     dom.recallEmpty.hidden = false;
-    if (state.openMemory) {
-      dom.recallEmpty.textContent =
-        "Nothing surfaced yet. Link notes or use related memories together to build pathways.";
-    } else if (state.query.trim()) {
-      dom.recallEmpty.textContent =
-        "No additional connected memories surfaced beyond the direct hits.";
-    } else {
-      dom.recallEmpty.textContent =
-        "Open a memory or type a search to see related memories come to mind.";
-    }
-    lastRecallContextKey = contextKey;
-    lastSuggestionSignature = suggestionSig;
-    lastRecallBarPct = nextPctById;
-    syncSky(false);
+    dom.recallEmpty.textContent =
+      "Nothing comes to mind yet. Link notes or read related memories together to build pathways.";
     return;
   }
 
   dom.recallEmpty.hidden = true;
   const maxActivation = items.reduce((acc, s) => Math.max(acc, s.activation), 0);
   const canDismiss = state.openMemory !== null;
-  const renderedCards: Array<{
-    id: number;
-    li: HTMLLIElement;
-    fill: HTMLDivElement;
-    pct: number;
-    index: number;
-  }> = [];
+  const { visible, hiddenCount, hasMore } = truncateChips(items, {
+    expanded: state.recallExpanded,
+  });
 
-  items.forEach((s, index) => {
-    const primaryTone: FilamentKind = s.reasons.some((r) => r.kind === "used_together")
-      ? "learned"
-      : s.reasons.some((r) => r.kind === "linked")
-        ? "linked"
-        : "via";
+  const renderedChips: Array<{ id: number; el: HTMLDivElement; index: number }> = [];
 
-    const li = document.createElement("li");
-    li.className = `suggestion-card suggestion-kind-${primaryTone}`;
-    li.dataset.id = String(s.id);
+  visible.forEach((s, index) => {
+    const norm = normalizeActivation(s.activation, maxActivation);
+    const tintStep = activationToTintStep(norm);
+    const primaryReason = pickPrimaryChipReason(s.reasons);
 
-    const head = document.createElement("div");
-    head.className = "suggestion-head";
+    const chip = document.createElement("div");
+    chip.className = canDismiss ? "recall-chip has-dismiss" : "recall-chip";
+    chip.setAttribute("role", "listitem");
+    chip.dataset.id = String(s.id);
+    chip.dataset.tint = String(tintStep);
 
     const openBtn = document.createElement("button");
     openBtn.type = "button";
-    openBtn.className = "suggestion-open";
-    openBtn.textContent = s.title;
+    openBtn.className = "recall-chip-open";
+    const fullReasons = s.reasons.map(formatReason).join(" \u00B7 ");
+    openBtn.title = fullReasons ? `${s.title} (${fullReasons})` : s.title;
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "recall-chip-title";
+    titleSpan.textContent = s.title;
+    openBtn.appendChild(titleSpan);
+
+    if (primaryReason) {
+      const dot = document.createElement("span");
+      dot.className = "recall-chip-dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = "\u00B7";
+      openBtn.appendChild(dot);
+
+      const reasonSpan = document.createElement("span");
+      reasonSpan.className = "recall-chip-reason";
+      reasonSpan.textContent = primaryReason;
+      openBtn.appendChild(reasonSpan);
+    }
+
     openBtn.addEventListener("click", () => {
-      setRecallDrawer(false);
       guardUnsaved(() => void openMemoryById(s.id));
     });
-    openBtn.addEventListener("focus", () => setCrossHover(s.id, true));
-    openBtn.addEventListener("blur", () => setCrossHover(null, true));
-    head.appendChild(openBtn);
+    chip.appendChild(openBtn);
 
     if (canDismiss) {
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "icon-btn icon-btn-danger suggestion-dismiss";
+      dismissBtn.className = "recall-chip-dismiss";
       dismissBtn.setAttribute("aria-label", `Not related: ${s.title}`);
       dismissBtn.title = "Not related";
-      dismissBtn.appendChild(createIcon("x", 14));
+      dismissBtn.appendChild(createIcon("x", 12));
       dismissBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         void handleUnlink(s.id, s.title);
       });
-      head.appendChild(dismissBtn);
+      chip.appendChild(dismissBtn);
     }
 
-    li.appendChild(head);
-
-    const cleanedSnippet = plainSnippet(s.snippet, s.title);
-    if (cleanedSnippet) {
-      const snip = document.createElement("p");
-      snip.className = "suggestion-snippet";
-      snip.textContent = cleanedSnippet;
-      snip.addEventListener("click", () => {
-        setRecallDrawer(false);
-        guardUnsaved(() => void openMemoryById(s.id));
-      });
-      li.appendChild(snip);
-    }
-
-    const pct =
-      maxActivation > 0
-        ? Math.min(100, Math.max(1, Math.round((s.activation / maxActivation) * 100)))
-        : 0;
-    nextPctById.set(s.id, pct);
-
-    const barRow = document.createElement("div");
-    barRow.className = "act-row";
-
-    const track = document.createElement("div");
-    track.className = "act-track";
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", String(pct));
-    track.setAttribute("aria-label", `Activation ${pct}% relative to top suggestion`);
-
-    const fill = document.createElement("div");
-    fill.className = `act-fill act-fill-${primaryTone}`;
-    fill.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
-    track.appendChild(fill);
-    barRow.appendChild(track);
-    li.appendChild(barRow);
-
-    if (s.reasons.length > 0) {
-      const reasonsEl = document.createElement("div");
-      reasonsEl.className = "reason-list";
-      for (const reason of s.reasons) {
-        const text = formatReason(reason);
-        reasonsEl.appendChild(
-          createReasonTag(reasonIconName(reason), text, reasonKindTone(reason)),
-        );
-      }
-      li.appendChild(reasonsEl);
-    }
-
-    li.addEventListener("pointerenter", () => setCrossHover(s.id, true));
-    li.addEventListener("pointerleave", () => setCrossHover(null, true));
-
-    dom.recallList.appendChild(li);
-    renderedCards.push({ id: s.id, li, fill, pct, index });
+    dom.recallChips.appendChild(chip);
+    renderedChips.push({ id: s.id, el: chip, index });
   });
 
+  if (hasMore) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "recall-show-more";
+    moreBtn.textContent = `Show ${hiddenCount} more`;
+    moreBtn.addEventListener("click", () => {
+      state.recallExpanded = true;
+      renderRecall(undefined, false);
+    });
+    dom.recallChips.appendChild(moreBtn);
+  }
+
+  // Authored motion moment: staggered chip slide-up on note open, and single accent ring pulse on learned event.
   if (motionOK()) {
-    if (!isSameOpenNote) {
-      for (const { li, fill, pct, index } of renderedCards) {
+    if (allowEntryAnim && isNewNote) {
+      for (const { el, index } of renderedChips) {
         safeAnimate(
-          li,
+          el,
           [
-            { opacity: 0, transform: "translateY(8px)" },
+            { opacity: 0, transform: "translateY(6px)" },
             { opacity: 1, transform: "translateY(0)" },
           ],
           {
             duration: 240,
-            delay: index * 35,
-            easing: EASE_OUT,
+            delay: index * 30,
+            easing: CHIP_ENTRY_EASE,
             fill: "backwards",
           },
         );
-        safeAnimate(
-          fill,
-          [
-            { transform: "scaleX(0)" },
-            { transform: `scaleX(${(pct / 100).toFixed(4)})` },
-          ],
-          {
-            duration: 260,
-            delay: index * 35 + 30,
-            easing: EASE_OUT,
-            fill: "backwards",
-          },
-        );
-      }
-    } else {
-      for (const { id, li, fill, pct } of renderedCards) {
-        const prevTop = firstTopById.get(id);
-        if (prevTop !== undefined) {
-          const dy = prevTop - li.getBoundingClientRect().top;
-          if (Math.abs(dy) > 1) {
-            safeAnimate(
-              li,
-              [{ transform: `translateY(${dy.toFixed(1)}px)` }, { transform: "translateY(0)" }],
-              { duration: 300, easing: SPRING_SMOOTH },
-            );
-          }
-          const prevPct = prevPctById.get(id);
-          if (prevPct !== undefined && prevPct !== pct) {
-            safeAnimate(
-              fill,
-              [
-                { transform: `scaleX(${(prevPct / 100).toFixed(4)})` },
-                { transform: `scaleX(${(pct / 100).toFixed(4)})` },
-              ],
-              { duration: 300, easing: SPRING_SMOOTH },
-            );
-          }
-        } else {
-          safeAnimate(
-            li,
-            [
-              { opacity: 0, transform: "translateY(8px)" },
-              { opacity: 1, transform: "translateY(0)" },
-            ],
-            { duration: 240, easing: EASE_OUT },
-          );
-          safeAnimate(
-            fill,
-            [
-              { transform: "scaleX(0)" },
-              { transform: `scaleX(${(pct / 100).toFixed(4)})` },
-            ],
-            { duration: 260, easing: EASE_OUT },
-          );
-        }
       }
     }
-  }
 
-  lastRecallContextKey = contextKey;
-  lastSuggestionSignature = suggestionSig;
-  lastRecallBarPct = nextPctById;
-  syncSky(!isSameOpenNote || suggestionsChanged);
-  if (drawLearnedIds && drawLearnedIds.size > 0) {
-    sky?.triggerLearnedGlow(drawLearnedIds);
-  }
-}
-
-function setRecallDrawer(open: boolean): void {
-  state.recallDrawerOpen = open;
-  dom.recallPane.classList.toggle("is-open", open);
-  dom.recallBackdrop.hidden = !open;
-  dom.btnToggleRecall.setAttribute("aria-expanded", String(open));
-  if (open) {
-    dom.btnCloseRecall.focus();
+    if (drawLearnedIds && drawLearnedIds.size > 0) {
+      const ringColor =
+        getComputedStyle(document.documentElement).getPropertyValue("--focus-ring").trim() ||
+        "#E8553D";
+      for (const { id, el } of renderedChips) {
+        if (!drawLearnedIds.has(id)) continue;
+        safeAnimate(
+          el,
+          [
+            { boxShadow: `0 0 0 0px ${ringColor}` },
+            { boxShadow: `0 0 0 3px ${ringColor}`, offset: 0.35 },
+            { boxShadow: "0 0 0 0px transparent" },
+          ],
+          {
+            duration: 600,
+            easing: CHIP_ENTRY_EASE,
+          },
+        );
+      }
+    }
   }
 }
 
@@ -1743,7 +1518,7 @@ async function refreshList(preserveActive = false): Promise<void> {
     state.searching = true;
     state.listError = null;
     renderListError();
-    dom.listCount.textContent = "…";
+    dom.listCount.textContent = "...";
     dom.memoryList.setAttribute("aria-busy", "true");
     try {
       const hits = await api.search(trimmed, SEARCH_LIMIT, state.searchMode);
@@ -1819,25 +1594,8 @@ async function refreshRecall(
     return;
   }
 
-  const trimmed = state.query.trim();
-  if (trimmed.length > 0) {
-    const excludeIds = state.hits.map((h) => h.id);
-    const suggestions = await api.recall(
-      { query: trimmed, exclude_ids: excludeIds },
-      RECALL_LIMIT,
-    );
-    if (state.openMemory !== null || state.query.trim() !== trimmed) return;
-    state.suggestions = suggestions;
-    renderRecall();
-    onRendered?.();
-    if (state.graphOpen && state.graphLayout) {
-      renderGraphSvg();
-    }
-    return;
-  }
-
   state.suggestions = [];
-  renderRecall();
+  renderRecall(undefined, false);
   onRendered?.();
   if (state.graphOpen && state.graphLayout) {
     renderGraphSvg();
@@ -1847,16 +1605,33 @@ async function refreshRecall(
 async function openMemoryById(id: number): Promise<void> {
   const seq = ++openSeq;
   cancelDwellTimer();
+  clearNoteLoadingTimer();
   hideWikilinkPreview();
   closeDeleteConfirm();
   closeLinkPicker();
   clearUnsavedGuard();
+  state.noteError = null;
+
+  noteLoadingTimer = window.setTimeout(() => {
+    noteLoadingTimer = null;
+    if (seq === openSeq) {
+      state.noteLoading = true;
+      renderEditorShell();
+    }
+  }, NOTE_LOADING_DELAY_MS);
 
   try {
     const mem = await api.getMemory(id);
+    clearNoteLoadingTimer();
     if (seq !== openSeq) return;
+    state.noteLoading = false;
+
     if (!mem) {
-      showToast("That memory could not be found.", "error");
+      state.noteError = {
+        id,
+        message: "That note could not be found.",
+      };
+      renderEditorShell();
       await refreshList(true);
       return;
     }
@@ -1874,26 +1649,31 @@ async function openMemoryById(id: number): Promise<void> {
     dom.editorBody.value = mem.body;
     syncBodyGrow();
 
+    if (switchingNote) {
+      dom.connectionsSection.open = false;
+    }
+
     const listMatchIdx = currentListItems().findIndex((item) => item.id === mem.id);
     if (listMatchIdx >= 0) {
       state.activeListIndex = listMatchIdx;
     }
     renderList();
-
-    const applyNoteDom = () => {
-      renderEditorShell();
-      dom.editorScroll.scrollTop = 0;
-    };
+    renderEditorShell();
     if (switchingNote) {
-      transitionNoteContent(applyNoteDom);
-    } else {
-      applyNoteDom();
+      dom.editorScroll.scrollTop = 0;
     }
 
     scheduleDwellUse(mem.id);
     await Promise.all([refreshNeighbors(), refreshRecall()]);
   } catch (err) {
-    showToast(`Failed to open memory: ${errorMessage(err)}`, "error");
+    clearNoteLoadingTimer();
+    if (seq !== openSeq) return;
+    state.noteLoading = false;
+    state.noteError = {
+      id,
+      message: `Could not load this note: ${errorMessage(err)}`,
+    };
+    renderEditorShell();
   }
 }
 
@@ -1915,11 +1695,14 @@ async function openOrCreateByTitle(title: string): Promise<void> {
 
 function startNewDraft(initialTitle = ""): void {
   cancelDwellTimer();
+  clearNoteLoadingTimer();
   hideWikilinkPreview();
   closeDeleteConfirm();
   closeLinkPicker();
   clearUnsavedGuard();
 
+  state.noteLoading = false;
+  state.noteError = null;
   state.graphOpen = false;
   state.openMemory = null;
   state.isNewDraft = true;
@@ -1929,12 +1712,13 @@ function startNewDraft(initialTitle = ""): void {
   state.savedBody = "";
   state.neighbors = [];
   state.neighborsForId = null;
+  state.suggestions = [];
+  lastRecallNoteId = null;
   dom.editorTitle.value = initialTitle;
   dom.editorBody.value = "";
   syncBodyGrow();
   renderEditorShell();
   renderList();
-  void refreshRecall();
   if (initialTitle.trim().length > 0) {
     dom.editorBody.focus();
   } else {
@@ -1944,11 +1728,14 @@ function startNewDraft(initialTitle = ""): void {
 
 function closeEditor(): void {
   cancelDwellTimer();
+  clearNoteLoadingTimer();
   hideWikilinkPreview();
   closeDeleteConfirm();
   closeLinkPicker();
   clearUnsavedGuard();
 
+  state.noteLoading = false;
+  state.noteError = null;
   state.openMemory = null;
   state.isNewDraft = false;
   state.editorMode = "read";
@@ -1957,9 +1744,10 @@ function closeEditor(): void {
   state.savedBody = "";
   state.neighbors = [];
   state.neighborsForId = null;
+  state.suggestions = [];
+  lastRecallNoteId = null;
   renderEditorShell();
   renderList();
-  void refreshRecall();
 }
 
 // One save at a time: a second Ctrl+S or click while the first is in flight would otherwise add a new draft twice.
@@ -2043,6 +1831,10 @@ async function saveCurrentMemoryNow(): Promise<boolean> {
       }
     }
 
+    if (wasNewDraft) {
+      dom.connectionsSection.open = false;
+    }
+
     renderEditorShell();
     let toastShown = false;
     await Promise.all([
@@ -2083,7 +1875,6 @@ async function deleteCurrentMemory(): Promise<void> {
       syncDataVersion(),
       refreshStats(),
       refreshList(false),
-      refreshRecall(),
     ]);
     showToast(`Deleted "${mem.title}"`);
   } catch (err) {
@@ -2143,6 +1934,9 @@ async function handleImportFolder(): Promise<void> {
       refreshRecall(),
       state.graphOpen ? refreshGraph(true) : Promise.resolve(),
     ]);
+    if (!state.openMemory && !state.isNewDraft && state.recent.length > 0) {
+      await openMemoryById(state.recent[0].id);
+    }
     showToast(formatImportSummary(report));
   } catch (err) {
     showToast(`Import failed: ${errorMessage(err)}`, "error");
@@ -2345,7 +2139,10 @@ function syncPaletteSelection(scrollIntoView: boolean): void {
     }
   }
   if (state.paletteActiveIndex >= 0 && state.paletteEntries[state.paletteActiveIndex]) {
-    dom.paletteInput.setAttribute("aria-activedescendant", `palette-opt-${state.paletteActiveIndex}`);
+    dom.paletteInput.setAttribute(
+      "aria-activedescendant",
+      `palette-opt-${state.paletteActiveIndex}`,
+    );
   } else {
     dom.paletteInput.removeAttribute("aria-activedescendant");
   }
@@ -2395,7 +2192,7 @@ function executePaletteEntry(entry: PaletteEntry): void {
       void handleResync();
       break;
     case "connect":
-      void openConnectModal(trigger ?? dom.btnConnect);
+      void openConnectModal(trigger ?? dom.btnMenu);
       break;
     case "graph":
       toggleGraphMode();
@@ -2459,20 +2256,10 @@ function schedulePaletteSearch(): void {
   }, PALETTE_SEARCH_DEBOUNCE_MS);
 }
 
-function cancelPaletteAnims(): void {
-  paletteBackdropAnim?.cancel();
-  palettePanelAnim?.cancel();
-  paletteBackdropAnim = null;
-  palettePanelAnim = null;
-}
-
 function openCommandPalette(trigger?: HTMLElement | null): void {
   if (!dom.connectModal.hidden) return;
+  closeMenu(false);
   hideWikilinkPreview();
-
-  paletteCloseSeq += 1;
-  cancelPaletteAnims();
-  dom.commandPalette.classList.remove("is-closing");
 
   if (state.paletteOpen) {
     dom.paletteInput.focus();
@@ -2490,21 +2277,6 @@ function openCommandPalette(trigger?: HTMLElement | null): void {
   dom.commandPalette.hidden = false;
   renderPaletteResults();
   dom.paletteInput.focus();
-
-  if (motionOK()) {
-    paletteBackdropAnim = safeAnimate(dom.commandPalette, [{ opacity: 0 }, { opacity: 1 }], {
-      duration: 150,
-      easing: EASE_OUT,
-    });
-    palettePanelAnim = safeAnimate(
-      dom.palettePanel,
-      [
-        { opacity: 0, transform: "translateY(-8px) scale(0.985)" },
-        { opacity: 1, transform: "translateY(0) scale(1)" },
-      ],
-      { duration: 170, easing: EASE_OUT },
-    );
-  }
 }
 
 function closeCommandPalette(restoreFocus = true): void {
@@ -2518,50 +2290,10 @@ function closeCommandPalette(restoreFocus = true): void {
   dom.paletteInput.removeAttribute("aria-activedescendant");
   const trigger = state.lastPaletteTrigger;
   state.lastPaletteTrigger = null;
-
-  cancelPaletteAnims();
-
-  if (!motionOK()) {
-    dom.commandPalette.classList.remove("is-closing");
-    dom.commandPalette.hidden = true;
-    if (restoreFocus && trigger && trigger.isConnected) {
-      trigger.focus();
-    }
-    return;
-  }
+  dom.commandPalette.hidden = true;
 
   if (restoreFocus && trigger && trigger.isConnected) {
     trigger.focus();
-  }
-
-  const closeSeq = ++paletteCloseSeq;
-  dom.commandPalette.classList.add("is-closing");
-
-  paletteBackdropAnim = safeAnimate(dom.commandPalette, [{ opacity: 1 }, { opacity: 0 }], {
-    duration: 120,
-    easing: EASE_OUT,
-    fill: "forwards",
-  });
-  palettePanelAnim = safeAnimate(
-    dom.palettePanel,
-    [
-      { opacity: 1, transform: "translateY(0) scale(1)" },
-      { opacity: 0, transform: "translateY(-6px) scale(0.985)" },
-    ],
-    { duration: 120, easing: EASE_OUT, fill: "forwards" },
-  );
-
-  const finishClose = () => {
-    if (closeSeq !== paletteCloseSeq || state.paletteOpen) return;
-    dom.commandPalette.hidden = true;
-    dom.commandPalette.classList.remove("is-closing");
-    cancelPaletteAnims();
-  };
-
-  if (palettePanelAnim) {
-    void palettePanelAnim.finished.then(finishClose, finishClose);
-  } else {
-    finishClose();
   }
 }
 
@@ -2694,54 +2426,11 @@ function activeGraphFocusId(): number | null {
   return state.graphFocusId ?? state.openMemory?.id ?? null;
 }
 
-function updateSegmentedThumb(animate: boolean): void {
-  if (dom.graphView.hidden) {
-    lastSegmentedGeom = null;
-    return;
-  }
-  const activeBtn = state.graphScope === "around" ? dom.btnGraphAround : dom.btnGraphMostUsed;
-  const containerRect = dom.graphScopeSegmented.getBoundingClientRect();
-  const btnRect = activeBtn.getBoundingClientRect();
-  if (btnRect.width <= 0 || containerRect.width <= 0) {
-    return;
-  }
-
-  const left = btnRect.left - containerRect.left;
-  const width = btnRect.width;
-
-  dom.graphScopeThumb.hidden = false;
-  dom.graphScopeThumb.style.width = `${width.toFixed(1)}px`;
-  dom.graphScopeThumb.style.transform = `translateX(${left.toFixed(1)}px)`;
-
-  if (animate && motionOK() && lastSegmentedGeom) {
-    const moved =
-      Math.abs(lastSegmentedGeom.left - left) > 0.5 ||
-      Math.abs(lastSegmentedGeom.width - width) > 0.5;
-    if (moved) {
-      segmentedThumbAnim?.cancel();
-      const scaleX = lastSegmentedGeom.width / width;
-      segmentedThumbAnim = safeAnimate(
-        dom.graphScopeThumb,
-        [
-          {
-            transform: `translateX(${lastSegmentedGeom.left.toFixed(1)}px) scaleX(${scaleX.toFixed(4)})`,
-          },
-          { transform: `translateX(${left.toFixed(1)}px) scaleX(1)` },
-        ],
-        { duration: 220, easing: SPRING_SNAPPY },
-      );
-    }
-  }
-
-  lastSegmentedGeom = { left, width };
-}
-
-function updateGraphScopeButtons(animate = false): void {
+function updateGraphScopeButtons(): void {
   const hasFocusTarget = (state.graphFocusId ?? state.openMemory?.id ?? null) !== null;
   dom.btnGraphAround.disabled = !hasFocusTarget;
   dom.btnGraphAround.setAttribute("aria-pressed", String(state.graphScope === "around"));
   dom.btnGraphMostUsed.setAttribute("aria-pressed", String(state.graphScope === "most_used"));
-  updateSegmentedThumb(animate);
 }
 
 function syncGraphHighlight(): void {
@@ -2774,63 +2463,6 @@ function syncGraphHighlight(): void {
   }
 }
 
-function animateGraphEntry(): void {
-  if (!motionOK() || renderedGraphNodes.length === 0) return;
-
-  const scale = state.graphTransform.scale;
-  let sumX = 0;
-  let sumY = 0;
-  for (const node of renderedGraphNodes) {
-    sumX += node.x * scale;
-    sumY += node.y * scale;
-  }
-  const cx = sumX / renderedGraphNodes.length;
-  const cy = sumY / renderedGraphNodes.length;
-
-  let maxDist = 0;
-  for (const node of renderedGraphNodes) {
-    maxDist = Math.max(maxDist, Math.hypot(node.x * scale - cx, node.y * scale - cy));
-  }
-
-  for (const node of renderedGraphNodes) {
-    const sx = node.x * scale;
-    const sy = node.y * scale;
-    const dist = Math.hypot(sx - cx, sy - cy);
-    const delay = maxDist > 0 ? Math.round((dist / maxDist) * 120) : 0;
-    const dx = (cx - sx).toFixed(2);
-    const dy = (cy - sy).toFixed(2);
-
-    safeAnimate(
-      node.inner,
-      [
-        { transform: `translate(${dx}px, ${dy}px) scale(0.78)`, opacity: 0 },
-        { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
-      ],
-      { duration: 380, delay, easing: EASE_OUT, fill: "backwards" },
-    );
-
-    if (node.isLabeled) {
-      safeAnimate(
-        node.label,
-        [
-          { transform: `translate(${dx}px, ${dy}px)`, opacity: 0 },
-          { transform: "translate(0px, 0px)", opacity: 1 },
-        ],
-        { duration: 380, delay, easing: EASE_OUT, fill: "backwards" },
-      );
-    }
-  }
-
-  if (renderedEdgesGroup) {
-    safeAnimate(renderedEdgesGroup, [{ opacity: 0 }, { opacity: 1 }], {
-      duration: 280,
-      delay: 100,
-      easing: EASE_OUT,
-      fill: "backwards",
-    });
-  }
-}
-
 function renderGraphSvg(): void {
   updateGraphScopeButtons();
   const data = state.graphData;
@@ -2841,7 +2473,6 @@ function renderGraphSvg(): void {
   if (!data || !layout || layout.nodes.length === 0) {
     renderedGraphEdges = [];
     renderedGraphNodes = [];
-    renderedEdgesGroup = null;
     renderedLabelsGroup = null;
     graphAdjacency = new Map();
     dom.graphViewport.replaceChildren();
@@ -2911,7 +2542,7 @@ function renderGraphSvg(): void {
       line.setAttribute("class", "graph-edge graph-edge-linked");
     } else {
       line.setAttribute("class", "graph-edge graph-edge-learned");
-      const opacity = Math.min(0.95, Math.max(0.3, 0.3 + 0.65 * Math.min(1, edge.weight)));
+      const opacity = Math.min(0.95, Math.max(0.35, 0.35 + 0.6 * Math.min(1, edge.weight)));
       line.setAttribute("stroke-opacity", opacity.toFixed(2));
     }
     edgesGroup.appendChild(line);
@@ -2925,7 +2556,6 @@ function renderGraphSvg(): void {
   labelsGroup.setAttribute("aria-hidden", "true");
   const nextNodes: RenderedGraphNode[] = [];
 
-  // Draw focus and open nodes last so they sit above neighbouring nodes and labels.
   const orderedNodes = [...layout.nodes].sort((a, b) => {
     const rank = (id: number) => (id === openId ? 2 : id === focusId ? 1 : 0);
     return rank(a.id) - rank(b.id);
@@ -3023,7 +2653,7 @@ function renderGraphSvg(): void {
       if (e.shiftKey) {
         state.graphFocusId = node.id;
         state.graphScope = "around";
-        updateGraphScopeButtons(true);
+        updateGraphScopeButtons();
         void refreshGraph(false);
       } else {
         guardUnsaved(() => void openMemoryById(node.id));
@@ -3036,7 +2666,7 @@ function renderGraphSvg(): void {
         if (e.shiftKey) {
           state.graphFocusId = node.id;
           state.graphScope = "around";
-          updateGraphScopeButtons(true);
+          updateGraphScopeButtons();
           void refreshGraph(false);
         } else {
           guardUnsaved(() => void openMemoryById(node.id));
@@ -3059,7 +2689,6 @@ function renderGraphSvg(): void {
 
   renderedGraphEdges = nextEdges;
   renderedGraphNodes = nextNodes;
-  renderedEdgesGroup = edgesGroup;
   renderedLabelsGroup = labelsGroup;
   dom.graphViewport.replaceChildren(edgesGroup, nodesGroup, labelsGroup);
   applyGraphTransform(true);
@@ -3102,7 +2731,6 @@ async function refreshGraph(preservePositions: boolean): Promise<void> {
 
     if (!preservePositions || !hadNodes) {
       fitGraphToView();
-      animateGraphEntry();
     }
   } catch (err) {
     showToast(`Failed to load graph: ${errorMessage(err)}`, "error");
@@ -3121,14 +2749,13 @@ function enterGraphMode(): void {
     state.graphScope = "most_used";
   }
   renderEditorShell();
-  updateGraphScopeButtons(false);
+  updateGraphScopeButtons();
   void refreshGraph(false);
 }
 
 function exitGraphMode(): void {
   state.graphOpen = false;
   panState = null;
-  lastSegmentedGeom = null;
   dom.graphSvg.classList.remove("is-panning");
   renderEditorShell();
   if (state.openMemory && !state.markedUsedForOpen) {
@@ -3144,6 +2771,8 @@ function toggleGraphMode(): void {
   }
 }
 
+/* Connect AI modal */
+
 function renderConnectModal(config: McpConfig): void {
   dom.modalMissingExe.hidden = config.exe !== null;
   dom.modalDbPath.textContent = config.db;
@@ -3153,6 +2782,7 @@ function renderConnectModal(config: McpConfig): void {
 }
 
 async function openConnectModal(trigger: HTMLElement): Promise<void> {
+  closeMenu(false);
   hideWikilinkPreview();
   state.lastModalTrigger = trigger;
   try {
@@ -3228,11 +2858,8 @@ function scheduleSearch(): void {
 async function runSearchAndRecall(): Promise<void> {
   try {
     await refreshList(false);
-    if (!state.openMemory) {
-      await refreshRecall();
-    }
-  } catch (err) {
-    showToast(`Search failed: ${errorMessage(err)}`, "error");
+  } catch {
+    // Error is already surfaced in the drawer list-error banner with Retry.
   }
 }
 
@@ -3253,6 +2880,9 @@ function handleListNavigation(e: KeyboardEvent): void {
     const item = items[state.activeListIndex];
     if (!item) return;
     e.preventDefault();
+    if (isDrawerOverlayViewport()) {
+      setDrawerOpen(false);
+    }
     guardUnsaved(() => void openMemoryById(item.id));
   }
 }
@@ -3293,6 +2923,14 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
     return;
   }
 
+  if (mod && (e.key === "\\" || e.code === "Backslash")) {
+    e.preventDefault();
+    closeMenu(false);
+    const next = !state.drawerOpen;
+    setDrawerOpen(next, next);
+    return;
+  }
+
   if (mod && e.key.toLowerCase() === "k") {
     e.preventDefault();
     openCommandPalette();
@@ -3300,6 +2938,7 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
   }
   if (mod && e.key.toLowerCase() === "n") {
     e.preventDefault();
+    closeMenu(false);
     guardUnsaved(() => startNewDraft());
     return;
   }
@@ -3325,15 +2964,14 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
   }
 
   if (e.key === "Escape") {
+    if (state.menuOpen) {
+      e.preventDefault();
+      closeMenu(true);
+      return;
+    }
     if (!dom.wikilinkPreview.hidden || previewTimer !== null) {
       e.preventDefault();
       hideWikilinkPreview();
-      return;
-    }
-    if (state.recallDrawerOpen) {
-      e.preventDefault();
-      setRecallDrawer(false);
-      dom.btnToggleRecall.focus();
       return;
     }
     if (state.linkPickerOpen) {
@@ -3360,7 +2998,18 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
       void runSearchAndRecall();
       return;
     }
-    if (!state.graphOpen && isEditing()) {
+    if (state.drawerOpen && isDrawerOverlayViewport()) {
+      e.preventDefault();
+      setDrawerOpen(false);
+      dom.btnToggleDrawer.focus();
+      return;
+    }
+    if (state.graphOpen) {
+      e.preventDefault();
+      exitGraphMode();
+      return;
+    }
+    if (isEditing()) {
       e.preventDefault();
       if (state.isNewDraft) {
         guardUnsaved(() => closeEditor());
@@ -3369,9 +3018,11 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
       }
       return;
     }
-    e.preventDefault();
-    dom.searchInput.focus();
-    dom.searchInput.select();
+    if (state.drawerOpen) {
+      e.preventDefault();
+      dom.searchInput.focus();
+      dom.searchInput.select();
+    }
   }
 }
 
@@ -3422,8 +3073,6 @@ async function pollDataVersion(): Promise<void> {
         renderEditorMeta();
       }
       await Promise.all([refreshNeighbors(), refreshRecall()]);
-    } else if (state.query.trim()) {
-      await refreshRecall();
     }
 
     if (state.graphOpen) {
@@ -3436,21 +3085,75 @@ async function pollDataVersion(): Promise<void> {
   }
 }
 
+function wireMenuEvents(): void {
+  dom.btnMenu.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (state.menuOpen) {
+      closeMenu(false);
+    } else {
+      openMenu(false);
+    }
+  });
+
+  dom.btnMenu.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      if (!state.menuOpen) {
+        e.preventDefault();
+        openMenu(true);
+      }
+    }
+  });
+
+  dom.topbarMenu.addEventListener("keydown", (e) => {
+    const items = getEnabledMenuItems();
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1 + items.length) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === "Tab") {
+      closeMenu(false);
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!state.menuOpen) return;
+    const target = e.target as Node | null;
+    if (target && !dom.topbarMenu.contains(target) && !dom.btnMenu.contains(target)) {
+      closeMenu(false);
+    }
+  });
+}
+
 function wireGraphEvents(): void {
-  dom.btnGraph.addEventListener("click", toggleGraphMode);
+  dom.btnGraph.addEventListener("click", () => {
+    closeMenu(false);
+    toggleGraphMode();
+  });
+
+  dom.btnCloseGraph.addEventListener("click", exitGraphMode);
 
   dom.btnGraphAround.addEventListener("click", () => {
     const target = state.graphFocusId ?? state.openMemory?.id ?? null;
     if (target === null) return;
     state.graphFocusId = target;
     state.graphScope = "around";
-    updateGraphScopeButtons(true);
+    updateGraphScopeButtons();
     void refreshGraph(false);
   });
 
   dom.btnGraphMostUsed.addEventListener("click", () => {
     state.graphScope = "most_used";
-    updateGraphScopeButtons(true);
+    updateGraphScopeButtons();
     void refreshGraph(false);
   });
 
@@ -3556,15 +3259,29 @@ function wireWikilinkPreviewEvents(): void {
 }
 
 function wireEvents(): void {
-  dom.btnNew.addEventListener("click", () => guardUnsaved(() => startNewDraft()));
+  dom.btnToggleDrawer.addEventListener("click", () => {
+    closeMenu(false);
+    setDrawerOpen(!state.drawerOpen, !state.drawerOpen);
+  });
+  dom.drawerBackdrop.addEventListener("click", () => setDrawerOpen(false));
+
+  dom.btnNew.addEventListener("click", () => {
+    closeMenu(false);
+    guardUnsaved(() => startNewDraft());
+  });
   dom.emptyNew.addEventListener("click", () => startNewDraft());
 
-  dom.btnImport.addEventListener("click", () => void handleImportFolder());
+  dom.btnImport.addEventListener("click", () => {
+    closeMenu(false);
+    void handleImportFolder();
+  });
   dom.emptyImport.addEventListener("click", () => void handleImportFolder());
-  dom.btnResync.addEventListener("click", () => void handleResync());
+  dom.btnResync.addEventListener("click", () => {
+    closeMenu(false);
+    void handleResync();
+  });
 
-  dom.btnConnect.addEventListener("click", () => void openConnectModal(dom.btnConnect));
-  dom.emptyConnect.addEventListener("click", () => void openConnectModal(dom.emptyConnect));
+  dom.btnConnect.addEventListener("click", () => void openConnectModal(dom.btnMenu));
   dom.btnCloseModal.addEventListener("click", closeConnectModal);
   dom.connectModal.addEventListener("click", (e) => {
     if (e.target === dom.connectModal) {
@@ -3572,20 +3289,18 @@ function wireEvents(): void {
     }
   });
 
-  dom.btnToggleRecall.addEventListener("click", () => {
-    setRecallDrawer(!state.recallDrawerOpen);
-  });
-  dom.btnCloseRecall.addEventListener("click", () => {
-    setRecallDrawer(false);
-    dom.btnToggleRecall.focus();
-  });
-  dom.recallBackdrop.addEventListener("click", () => setRecallDrawer(false));
-
   dom.btnModeKeyword.addEventListener("click", () => setSearchMode("keyword"));
   dom.btnModeMeaning.addEventListener("click", () => setSearchMode("meaning"));
   dom.btnModeHybrid.addEventListener("click", () => setSearchMode("hybrid"));
+  dom.btnListErrorRetry.addEventListener("click", () => void runSearchAndRecall());
   dom.btnListErrorAction.addEventListener("click", () => setSearchMode("keyword"));
+
   dom.btnRetryInit.addEventListener("click", () => void bootLoad());
+  dom.btnRetryNote.addEventListener("click", () => {
+    if (state.noteError) {
+      void openMemoryById(state.noteError.id);
+    }
+  });
 
   dom.searchInput.addEventListener("input", () => {
     state.query = dom.searchInput.value;
@@ -3610,7 +3325,7 @@ function wireEvents(): void {
 
   dom.btnEdit.addEventListener("click", enterEditMode);
   dom.btnCancelEdit.addEventListener("click", () => guardUnsaved(() => exitEditMode()));
-  dom.readContent.addEventListener("dblclick", (e) => {
+  dom.readBody.addEventListener("dblclick", (e) => {
     if ((e.target as HTMLElement | null)?.closest("button.wikilink")) return;
     enterEditMode();
   });
@@ -3659,6 +3374,7 @@ function wireEvents(): void {
   });
   dom.linkSearch.addEventListener("input", renderLinkCandidates);
 
+  wireMenuEvents();
   wirePaletteEvents();
   wireWikilinkPreviewEvents();
   wireGraphEvents();
@@ -3666,8 +3382,7 @@ function wireEvents(): void {
   window.addEventListener("keydown", handleGlobalKeydown);
   window.addEventListener("resize", () => {
     hideWikilinkPreview();
-    updateSegmentedThumb(false);
-    sky?.refreshLayout();
+    closeMenu(false);
   });
 
   // Cancel any in-flight Web Animations immediately if reduced motion is enabled dynamically.
@@ -3686,8 +3401,10 @@ function wireEvents(): void {
 
 async function bootLoad(): Promise<void> {
   state.initialLoading = true;
+  state.noteError = null;
   dom.workspaceError.hidden = true;
   renderList();
+  renderEditorShell();
 
   try {
     const [version, lastDir, modes, mcpCfg] = await Promise.all([
@@ -3714,36 +3431,29 @@ async function bootLoad(): Promise<void> {
     renderResyncButton();
 
     state.initialLoading = false;
-    await Promise.all([refreshStats(), refreshList(false), refreshRecall()]);
-    renderEditorShell();
+    await Promise.all([refreshStats(), refreshList(false)]);
+
+    if (!state.openMemory && !state.isNewDraft && state.recent.length > 0) {
+      await openMemoryById(state.recent[0].id);
+    } else {
+      renderEditorShell();
+    }
   } catch (err) {
     state.initialLoading = false;
     renderList();
     const msg = errorMessage(err);
-    dom.workspaceErrorMsg.textContent = msg;
+    dom.workspaceErrorMsg.textContent = `Could not open your memory store: ${msg}`;
     dom.workspaceError.hidden = false;
     renderEditorShell();
-    showToast(`Failed to load memories: ${msg}`, "error");
   }
 }
 
 async function init(): Promise<void> {
-  document.documentElement.style.setProperty("--spring-snappy", SPRING_SNAPPY);
   mountStaticIcons();
+  state.drawerOpen = loadSavedDrawerOpen();
+  applyDrawerState();
   renderSearchModes();
   wireEvents();
-
-  sky = new SkyController({
-    canvas: dom.skyCanvas,
-    container: dom.centerPane,
-    getSheetRect: getNoteSheetRect,
-    onSelectStar: (id) => {
-      guardUnsaved(() => void openMemoryById(id));
-    },
-    onHoverStar: (id) => {
-      setCrossHover(id, false);
-    },
-  });
 
   await bootLoad();
 
@@ -3752,7 +3462,7 @@ async function init(): Promise<void> {
   }, POLL_INTERVAL_MS);
 
   window.setInterval(() => {
-    if (state.sessionTrail.length > 0) {
+    if (state.sessionTrail.length >= 2) {
       renderSessionTrail();
     }
   }, TRAIL_STALE_CHECK_MS);

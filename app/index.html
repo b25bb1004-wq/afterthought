@@ -13,10 +13,18 @@
     <div class="app-shell">
       <header class="topbar">
         <div class="topbar-left">
-          <div class="brand">
-            <span class="brand-icon" id="brand-icon"></span>
-            <span class="brand-name">Afterthought</span>
-          </div>
+          <button
+            type="button"
+            id="btn-toggle-drawer"
+            class="icon-btn topbar-icon-btn"
+            aria-expanded="false"
+            aria-controls="drawer"
+            aria-label="Toggle library"
+            title="Toggle library (Ctrl+\)"
+          >
+            <span class="btn-icon" data-icon="panelLeft"></span>
+          </button>
+          <span class="brand-name">Afterthought</span>
         </div>
 
         <div class="topbar-center">
@@ -26,55 +34,15 @@
             class="command-trigger"
             aria-haspopup="dialog"
             aria-controls="command-palette"
-            title="Open command palette (Ctrl+K)"
+            title="Search or jump to... (Ctrl+K)"
           >
             <span class="command-trigger-icon" data-icon="search"></span>
-            <span class="command-trigger-placeholder">Search or jump to…</span>
+            <span class="command-trigger-placeholder">Search or jump to...</span>
             <kbd class="kbd-hint">Ctrl+K</kbd>
           </button>
         </div>
 
-        <div class="topbar-right" role="toolbar" aria-label="Memory actions">
-          <div class="toolbar-group" role="group" aria-label="Workspace tools">
-            <button
-              type="button"
-              id="btn-graph"
-              class="topbar-icon-btn"
-              aria-pressed="false"
-              aria-label="Graph view"
-              title="Toggle graph view"
-            >
-              <span class="btn-icon" data-icon="network"></span>
-            </button>
-            <button
-              type="button"
-              id="btn-import"
-              class="topbar-icon-btn"
-              aria-label="Import folder"
-              title="Import an Obsidian or markdown folder"
-            >
-              <span class="btn-icon" data-icon="folder"></span>
-            </button>
-            <button
-              type="button"
-              id="btn-resync"
-              class="topbar-icon-btn"
-              disabled
-              aria-label="Re-sync folder"
-              title="Import a folder first to enable re-sync"
-            >
-              <span class="btn-icon" data-icon="refresh"></span>
-            </button>
-            <button
-              type="button"
-              id="btn-connect"
-              class="topbar-icon-btn"
-              aria-label="Connect AI"
-              title="Connect Claude Desktop, Claude Code, or Cursor"
-            >
-              <span class="btn-icon" data-icon="plug"></span>
-            </button>
-          </div>
+        <div class="topbar-right">
           <button
             type="button"
             id="btn-new"
@@ -82,27 +50,70 @@
             title="New memory (Ctrl+N)"
             aria-label="New memory"
           >
-            <span class="btn-icon" data-icon="plus"></span>
-            <span>New</span>
+            New
           </button>
-          <button
-            type="button"
-            id="btn-toggle-recall"
-            class="btn recall-toggle"
-            aria-expanded="false"
-            aria-controls="recall-pane"
-            aria-label="Toggle Comes to mind panel"
-            title="Toggle Comes to mind panel"
-          >
-            <span class="btn-icon" data-icon="panelRight"></span>
-            <span class="count-num" id="recall-toggle-count">0</span>
-          </button>
+
+          <div class="menu-wrap">
+            <button
+              type="button"
+              id="btn-menu"
+              class="icon-btn topbar-icon-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="topbar-menu"
+              aria-label="More actions"
+              title="More actions"
+            >
+              <span class="btn-icon" data-icon="moreVertical"></span>
+            </button>
+
+            <div
+              id="topbar-menu"
+              class="topbar-menu"
+              role="menu"
+              aria-labelledby="btn-menu"
+              hidden
+            >
+              <button type="button" id="btn-import" class="menu-item" role="menuitem">
+                <span class="btn-icon" data-icon="folder"></span>
+                <span>Import folder</span>
+              </button>
+              <button
+                type="button"
+                id="btn-resync"
+                class="menu-item"
+                role="menuitem"
+                disabled
+                title="Import a folder first to enable re-sync"
+              >
+                <span class="btn-icon" data-icon="refresh"></span>
+                <span>Re-sync</span>
+              </button>
+              <button type="button" id="btn-connect" class="menu-item" role="menuitem">
+                <span class="btn-icon" data-icon="plug"></span>
+                <span>Connect AI</span>
+              </button>
+              <div class="menu-sep" role="separator"></div>
+              <button
+                type="button"
+                id="btn-graph"
+                class="menu-item"
+                role="menuitem"
+                aria-pressed="false"
+              >
+                <span class="btn-icon" data-icon="network"></span>
+                <span id="btn-graph-label">Graph view</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
-      <div class="workspace">
-        <aside class="left-pane" aria-label="Search and memory list">
-          <div class="left-controls">
+      <div id="workspace" class="workspace">
+        <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+        <aside id="drawer" class="drawer" aria-label="Library" hidden>
+          <div class="drawer-controls">
             <div class="search-wrap">
               <span class="search-icon" data-icon="search"></span>
               <input
@@ -111,8 +122,8 @@
                 type="search"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="Filter memories…"
-                aria-label="Filter memories"
+                placeholder="Filter notes..."
+                aria-label="Filter notes"
                 aria-autocomplete="list"
                 aria-controls="memory-list"
               />
@@ -171,23 +182,28 @@
 
             <div id="list-error" class="list-error" role="alert" hidden>
               <span id="list-error-text" class="list-error-text"></span>
-              <button type="button" id="btn-list-error-action" class="btn btn-sm">
-                Use keyword
-              </button>
+              <div class="list-error-actions">
+                <button type="button" id="btn-list-error-retry" class="btn btn-sm">
+                  Retry
+                </button>
+                <button type="button" id="btn-list-error-action" class="btn btn-sm" hidden>
+                  Use keyword
+                </button>
+              </div>
             </div>
           </div>
 
-          <div class="pane-section-head">
-            <h2 id="list-heading" class="section-label">Recent</h2>
-            <span id="list-count" class="count-num">0</span>
+          <div class="drawer-section-head">
+            <h2 id="list-heading" class="drawer-section-label">Recent</h2>
+            <span id="list-count" class="mono-num drawer-count">0</span>
           </div>
 
           <div class="list-scroll" id="list-scroll">
             <div id="list-loading" class="list-loading" aria-live="polite" hidden>
-              <div class="skeleton-row"></div>
-              <div class="skeleton-row"></div>
-              <div class="skeleton-row"></div>
-              <div class="skeleton-row short"></div>
+              <div class="skeleton-line skeleton-list-row"></div>
+              <div class="skeleton-line skeleton-list-row"></div>
+              <div class="skeleton-line skeleton-list-row"></div>
+              <div class="skeleton-line skeleton-list-row short"></div>
             </div>
             <ul
               id="memory-list"
@@ -198,230 +214,233 @@
             <div id="list-empty" class="list-empty" hidden></div>
           </div>
 
-          <footer class="left-footer">
+          <footer class="drawer-footer">
             <p class="stats-line" id="stats-line" aria-live="polite"></p>
           </footer>
         </aside>
 
-        <main class="center-pane" id="center-pane">
-          <canvas
-            id="sky-canvas"
-            class="sky-canvas"
-            aria-hidden="true"
-            data-running="false"
-          ></canvas>
+        <main class="main-pane" id="main-pane">
+          <div class="main-scroll" id="editor-scroll">
+            <div class="main-column">
+              <section
+                id="note-loading"
+                class="note-loading"
+                aria-label="Loading memory"
+                aria-busy="true"
+                hidden
+              >
+                <div class="skeleton-line skeleton-title"></div>
+                <div class="skeleton-line skeleton-meta"></div>
+                <div class="skeleton-line skeleton-body"></div>
+                <div class="skeleton-line skeleton-body"></div>
+                <div class="skeleton-line skeleton-body medium"></div>
+                <div class="skeleton-line skeleton-body short"></div>
+              </section>
 
-          <div
-            id="session-trail"
-            class="session-trail"
-            role="region"
-            aria-label="This session"
-            hidden
-          >
-            <div class="session-trail-label">
-              <span>This session</span>
-              <span
-                class="session-trail-info"
-                data-icon="info"
-                tabindex="0"
-                role="img"
-                aria-label="Notes used within 30 minutes of each other get linked."
-                title="Notes used within 30 minutes of each other get linked."
-              ></span>
-            </div>
-            <div id="session-trail-chips" class="session-trail-chips"></div>
-          </div>
-
-          <section
-            id="workspace-error"
-            class="workspace-error"
-            role="alert"
-            hidden
-            aria-label="Loading error"
-          >
-            <div class="workspace-error-card">
-              <span class="workspace-error-icon" data-icon="alert"></span>
-              <h1 class="workspace-error-title">Could not open your memory store</h1>
-              <p id="workspace-error-msg" class="workspace-error-msg"></p>
-              <button type="button" id="btn-retry-init" class="btn btn-primary">
-                Try again
-              </button>
-            </div>
-          </section>
-
-          <section id="empty-state" class="empty-state" aria-label="Getting started">
-            <div class="empty-inner">
-              <h1 id="empty-title" class="empty-title">Your first note will be the first star.</h1>
-              <p id="empty-lead" class="empty-lead">
-                Notes stay local on this machine and surface related memories as you read, write,
-                and search.
-              </p>
-
-              <div class="first-run-actions">
-                <button type="button" id="empty-import" class="btn btn-primary empty-primary-btn">
-                  <span class="btn-icon" data-icon="folder"></span>
-                  <span>Import folder</span>
+              <section
+                id="workspace-error"
+                class="column-error"
+                role="alert"
+                hidden
+                aria-label="Loading error"
+              >
+                <p id="workspace-error-msg" class="column-error-msg">
+                  Could not open your memory store.
+                </p>
+                <button type="button" id="btn-retry-init" class="btn btn-sm">
+                  Retry
                 </button>
-                <button type="button" id="empty-new" class="btn empty-secondary-btn">
-                  <span class="btn-icon" data-icon="plus"></span>
-                  <span>New memory</span>
-                </button>
-                <button type="button" id="empty-connect" class="btn btn-ghost empty-ghost-btn">
-                  <span class="btn-icon" data-icon="plug"></span>
-                  <span>Connect AI</span>
-                </button>
-              </div>
+              </section>
 
-              <p class="shortcut-strip">
-                <kbd>Ctrl+K</kbd> Palette
-                <span class="sep" aria-hidden="true">&middot;</span>
-                <kbd>Ctrl+N</kbd> New
-                <span class="sep" aria-hidden="true">&middot;</span>
-                <kbd>E</kbd> Edit
-                <span class="sep" aria-hidden="true">&middot;</span>
-                <kbd>Ctrl+S</kbd> Save
-                <span class="sep" aria-hidden="true">&middot;</span>
-                <kbd>Esc</kbd> Filter
-              </p>
-            </div>
-          </section>
+              <section
+                id="note-error"
+                class="column-error"
+                role="alert"
+                hidden
+                aria-label="Note loading error"
+              >
+                <p id="note-error-msg" class="column-error-msg">
+                  Could not load this note.
+                </p>
+                <button type="button" id="btn-retry-note" class="btn btn-sm">
+                  Retry
+                </button>
+              </section>
 
-          <section id="editor-view" class="editor-view" hidden aria-label="Memory editor">
-            <div id="note-sheet" class="note-sheet">
-              <div id="unsaved-banner" class="inline-banner" role="alert" hidden>
-                <span class="inline-banner-text">You have unsaved changes in this memory.</span>
-                <div class="inline-banner-actions">
-                  <button type="button" id="btn-guard-save" class="btn btn-primary btn-sm">
-                    Save &amp; continue
+              <section id="empty-state" class="empty-state" hidden aria-label="Empty memory">
+                <h1 id="empty-title" class="empty-title">Your memory is empty.</h1>
+                <p id="empty-lead" class="empty-lead">
+                  Notes stay local on this machine and surface related memories as you read and
+                  write.
+                </p>
+                <div class="empty-actions">
+                  <button type="button" id="empty-import" class="btn btn-primary">
+                    Import folder
                   </button>
-                  <button type="button" id="btn-guard-discard" class="btn btn-danger-ghost btn-sm">
-                    Discard
-                  </button>
-                  <button type="button" id="btn-guard-cancel" class="btn btn-sm">
-                    Stay
+                  <button type="button" id="empty-new" class="btn">
+                    New memory
                   </button>
                 </div>
-              </div>
+              </section>
 
-              <div class="editor-header">
-                <div class="editor-meta" id="editor-meta"></div>
-
-                <div class="editor-actions">
-                  <span id="unsaved-marker" class="unsaved-marker" hidden>
-                    <span class="unsaved-dot" aria-hidden="true"></span>
-                    <span>Unsaved</span>
-                  </span>
-
-                  <button
-                    type="button"
-                    id="btn-edit"
-                    class="btn btn-sm"
-                    title="Edit memory (E)"
-                    hidden
-                  >
-                    <span class="btn-icon" data-icon="edit"></span>
-                    <span>Edit</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    id="btn-save"
-                    class="btn btn-primary btn-sm"
-                    disabled
-                    title="Save memory (Ctrl+S)"
-                  >
-                    <span class="btn-icon" data-icon="save"></span>
-                    <span>Save</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    id="btn-cancel-edit"
-                    class="btn btn-sm"
-                    title="Leave edit mode (Esc)"
-                    hidden
-                  >
-                    Cancel
-                  </button>
-
-                  <button
-                    type="button"
-                    id="btn-discard-draft"
-                    class="btn btn-sm"
-                    hidden
-                  >
-                    Discard
-                  </button>
-
-                  <button
-                    type="button"
-                    id="btn-delete"
-                    class="btn btn-danger-ghost btn-sm"
-                    title="Delete memory"
-                  >
-                    <span class="btn-icon" data-icon="trash"></span>
-                    <span>Delete</span>
-                  </button>
-
-                  <div
-                    id="delete-confirm"
-                    class="delete-confirm"
-                    role="group"
-                    aria-label="Confirm deletion"
-                    hidden
-                  >
-                    <span class="delete-confirm-text">Delete?</span>
-                    <button type="button" id="btn-delete-confirm" class="btn btn-danger btn-sm">
-                      Confirm
+              <section id="editor-view" class="editor-view" hidden aria-label="Memory">
+                <div id="unsaved-banner" class="inline-banner" role="alert" hidden>
+                  <span class="inline-banner-text">You have unsaved changes in this memory.</span>
+                  <div class="inline-banner-actions">
+                    <button type="button" id="btn-guard-save" class="btn btn-primary btn-sm">
+                      Save &amp; continue
                     </button>
-                    <button type="button" id="btn-delete-cancel" class="btn btn-sm">
-                      Cancel
+                    <button type="button" id="btn-guard-discard" class="btn btn-danger-ghost btn-sm">
+                      Discard
+                    </button>
+                    <button type="button" id="btn-guard-cancel" class="btn btn-sm">
+                      Stay
                     </button>
                   </div>
                 </div>
-              </div>
 
-              <div class="editor-scroll" id="editor-scroll">
-                <div class="editor-doc" id="editor-doc">
-                  <article id="read-content" class="read-content" hidden>
-                    <h1 id="read-title" class="read-title"></h1>
-                    <div id="read-body" class="read-body"></div>
-                    <p id="read-empty" class="quiet-empty" hidden>
-                      Empty memory. Double-click or press Edit to write.
-                    </p>
-                  </article>
+                <nav
+                  id="session-trail"
+                  class="session-trail"
+                  aria-label="This session"
+                  hidden
+                >
+                  <span
+                    class="session-trail-prefix"
+                    title="Notes used within 30 minutes of each other get linked."
+                  >
+                    This session:
+                  </span>
+                  <span id="session-trail-items" class="session-trail-items"></span>
+                </nav>
 
-                  <div id="edit-content" class="edit-content">
-                    <label class="sr-only" for="editor-title">Memory title</label>
-                    <input
-                      id="editor-title"
-                      class="editor-title"
-                      type="text"
-                      placeholder="Untitled memory"
-                      autocomplete="off"
-                    />
-
-                    <label class="sr-only" for="editor-body">Memory body</label>
-                    <div class="editor-body-wrap" id="editor-body-wrap" data-replicated-value="">
-                      <textarea
-                        id="editor-body"
-                        class="editor-body"
-                        placeholder="Write in plain-text Markdown..."
-                        rows="10"
-                      ></textarea>
+                <article id="read-content" class="read-content" hidden>
+                  <h1 id="read-title" class="note-title"></h1>
+                  <div class="note-meta-row">
+                    <div class="note-meta" id="editor-meta"></div>
+                    <div class="note-meta-actions">
+                      <button
+                        type="button"
+                        id="btn-edit"
+                        class="icon-btn quiet-icon-btn"
+                        aria-label="Edit memory"
+                        title="Edit (E)"
+                      >
+                        <span class="btn-icon" data-icon="edit"></span>
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-delete"
+                        class="icon-btn quiet-icon-btn icon-btn-danger"
+                        aria-label="Delete memory"
+                        title="Delete"
+                      >
+                        <span class="btn-icon" data-icon="trash"></span>
+                      </button>
+                      <div
+                        id="delete-confirm"
+                        class="delete-confirm"
+                        role="group"
+                        aria-label="Confirm deletion"
+                        hidden
+                      >
+                        <span class="delete-confirm-text">Delete?</span>
+                        <button type="button" id="btn-delete-confirm" class="btn btn-danger btn-sm">
+                          Confirm
+                        </button>
+                        <button type="button" id="btn-delete-cancel" class="btn btn-sm">
+                          Cancel
+                        </button>
+                      </div>
                     </div>
                   </div>
+                  <div id="read-body" class="note-body"></div>
+                  <p id="read-empty" class="quiet-empty" hidden>
+                    Empty memory. Double-click or press E to write.
+                  </p>
+                </article>
 
-                  <section
-                    id="connections-section"
-                    class="connections"
-                    aria-labelledby="connections-heading"
-                  >
-                    <div class="connections-head">
-                      <div class="connections-title-row">
-                        <h2 id="connections-heading" class="section-label">Connections</h2>
-                        <span id="connections-count" class="count-num">0</span>
-                      </div>
+                <div id="edit-content" class="edit-content" hidden>
+                  <label class="sr-only" for="editor-title">Memory title</label>
+                  <input
+                    id="editor-title"
+                    class="editor-title"
+                    type="text"
+                    placeholder="Untitled memory"
+                    autocomplete="off"
+                  />
+                  <div class="note-meta-row edit-meta-row">
+                    <div class="note-meta" id="edit-meta"></div>
+                    <div class="edit-actions">
+                      <span id="unsaved-marker" class="unsaved-marker" hidden>
+                        <span class="unsaved-dot" aria-hidden="true"></span>
+                        <span>Unsaved</span>
+                      </span>
+                      <button
+                        type="button"
+                        id="btn-save"
+                        class="btn btn-primary btn-sm"
+                        disabled
+                        title="Save memory (Ctrl+S)"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-cancel-edit"
+                        class="btn btn-sm"
+                        title="Cancel edit (Esc)"
+                        hidden
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-discard-draft"
+                        class="btn btn-sm"
+                        hidden
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                  <label class="sr-only" for="editor-body">Memory body</label>
+                  <div class="editor-body-wrap" id="editor-body-wrap" data-replicated-value="">
+                    <textarea
+                      id="editor-body"
+                      class="editor-body"
+                      placeholder="Write in plain-text Markdown..."
+                      rows="10"
+                    ></textarea>
+                  </div>
+                </div>
+
+                <section
+                  id="comes-to-mind"
+                  class="comes-to-mind"
+                  aria-labelledby="recall-heading"
+                  hidden
+                >
+                  <h2 id="recall-heading" class="section-heading">Comes to mind</h2>
+                  <div id="recall-chips" class="recall-chips" role="list"></div>
+                  <p id="recall-empty" class="quiet-empty" hidden></p>
+                </section>
+
+                <details id="connections-section" class="connections-disclosure" hidden>
+                  <summary class="connections-summary">
+                    <span class="connections-chevron" data-icon="chevronRight"></span>
+                    <span>
+                      Connections (<span id="connections-count" class="mono-num">0</span>)
+                    </span>
+                  </summary>
+
+                  <div class="connections-body">
+                    <ul id="connections-list" class="connections-list"></ul>
+                    <p id="connections-empty" class="quiet-empty" hidden>
+                      No connections yet. Open related notes together or add a link below.
+                    </p>
+
+                    <div class="connections-footer">
                       <button
                         type="button"
                         id="btn-add-link"
@@ -454,22 +473,16 @@
                       </div>
                       <ul id="link-candidates" class="link-candidates"></ul>
                     </div>
-
-                    <ul id="connections-list" class="connections-list"></ul>
-                    <p id="connections-empty" class="quiet-empty" hidden>
-                      No connections yet. Open related memories together or add a link above.
-                    </p>
-                  </section>
-                </div>
-              </div>
+                  </div>
+                </details>
+              </section>
             </div>
-          </section>
+          </div>
 
           <section id="graph-view" class="graph-view" hidden aria-label="Memory graph">
             <div class="graph-toolbar">
               <div class="graph-toolbar-left">
                 <div class="segmented" id="graph-scope-segmented" role="group" aria-label="Graph scope">
-                  <span id="graph-scope-thumb" class="segmented-thumb" aria-hidden="true" hidden></span>
                   <button
                     type="button"
                     id="btn-graph-around"
@@ -524,6 +537,14 @@
                   >
                     Fit
                   </button>
+                  <button
+                    type="button"
+                    id="btn-close-graph"
+                    class="btn btn-sm"
+                    title="Return to note (Esc)"
+                  >
+                    Done
+                  </button>
                 </div>
               </div>
             </div>
@@ -543,30 +564,6 @@
             </div>
           </section>
         </main>
-
-        <div id="recall-backdrop" class="recall-backdrop" hidden></div>
-
-        <aside class="right-pane" id="recall-pane" aria-labelledby="recall-heading">
-          <div class="recall-head">
-            <div class="recall-head-left">
-              <h2 id="recall-heading" class="recall-heading">Comes to mind</h2>
-              <span id="recall-count" class="count-num">0</span>
-            </div>
-            <button
-              type="button"
-              id="btn-close-recall"
-              class="icon-btn recall-close"
-              aria-label="Close Comes to mind"
-              title="Close"
-            ></button>
-          </div>
-          <p id="recall-context" class="recall-context">From your links and what you use together</p>
-
-          <div class="recall-scroll">
-            <ul id="recall-list" class="recall-list"></ul>
-            <p id="recall-empty" class="quiet-empty" hidden></p>
-          </div>
-        </aside>
       </div>
     </div>
 
@@ -599,8 +596,8 @@
             type="search"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Search memories or run an action…"
-            aria-label="Search memories or run an action"
+            placeholder="Search notes or run an action..."
+            aria-label="Search notes or run an action"
             aria-autocomplete="list"
             aria-controls="palette-results"
           />

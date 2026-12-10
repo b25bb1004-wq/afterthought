@@ -13,7 +13,10 @@ export type IconName =
   | "link"
   | "copy"
   | "check"
+  | "panelLeft"
   | "panelRight"
+  | "moreVertical"
+  | "chevronRight"
   | "sparkles"
   | "fileText"
   | "alert"
@@ -90,10 +93,20 @@ const ICONS: Record<IconName, ShapeDef[]> = {
     ["path", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"],
   ],
   check: [["polyline", "20 6 9 17 4 12"]],
+  panelLeft: [
+    ["rect", 3, 3, 18, 18, 2],
+    ["line", 9, 3, 9, 21],
+  ],
   panelRight: [
     ["rect", 3, 3, 18, 18, 2],
     ["line", 15, 3, 15, 21],
   ],
+  moreVertical: [
+    ["circle", 12, 5, 1],
+    ["circle", 12, 12, 1],
+    ["circle", 12, 19, 1],
+  ],
+  chevronRight: [["polyline", "9 6 15 12 9 18"]],
   sparkles: [
     ["circle", 12, 12, 3],
     ["line", 12, 2, 12, 6],
