@@ -16,7 +16,7 @@ Two co-CTOs build Afterthought (formerly Active Memory): Claude (plans the core,
 - Every shell command in the foreground, each under 10 minutes. Do not start background tasks; print mode ends when you go idle.
 - Do not edit files outside your task's list, and never edit `crates/amem-core` (ask in your report if the contract is missing something).
 - Code style: small functions, comments only for the why, errors propagated (no unwrap in non-test code paths a user can hit).
-- UI (app/): Apple-style Liquid Glass (operator 2026-12-05; see the latest brief), light and dark from the OS setting, no purple gradients, keyboard reachable, visible focus, text contrast at least 4.5:1, reduced motion and reduced transparency respected.
+- UI (app/): "Living constellation" (operator 2026-12-10), spec in `DESIGN.md` at the repo root (replaces Apple Liquid Glass). Light and dark from the OS setting, no purple, keyboard reachable, visible focus, text contrast at least 4.5:1, reduced motion and reduced transparency respected.
 
 ## Shell (fixed commands; type them exactly as written, nothing else is allowed)
 - `tools/suit.cmd ping`: checks the toolchain.

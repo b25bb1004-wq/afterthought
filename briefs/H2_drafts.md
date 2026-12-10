@@ -1,0 +1,16 @@
+Task H2: write three text drafts in parallel. Use delegate_task in batch mode with exactly 3 child tasks (one per draft), then check each file exists and follows the rules. Write every path with forward slashes. Work in C:/Users/ADMIN/Workspace/1-projects/active-memory (a public MIT repo). Each child may READ README.md and docs/EXPLAINER.md and must create exactly one file under docs/drafts/ (create the folder if missing). Do not edit any other file. Do not post, push or commit anything.
+
+Facts to use (verified; use these numbers exactly, invent nothing else):
+- Afterthought (formerly Active Memory): local desktop app (Rust, Tauri, SQLite) plus an MCP server. Notes link by use: when two notes are used together the link between them strengthens, unused links fade, and opening one note makes related notes "come to mind" with a reason (linked, used together N times, via another note).
+- New in this round: optional search by meaning. Local static embeddings (model2vec, potion-base-8M, 30 MB, MIT, runs on CPU, no network). Modes: keyword (default), meaning, hybrid (reciprocal rank fusion of keyword and meaning). The MCP tool memory_search takes "mode".
+- Honest results: on LoCoMo (1535 questions, recall@10), meaning-only search is worse than keyword (0.484 vs 0.590); hybrid ties keyword (+0.3 points, 95% CI -1.6 to +2.4). On the author's own 487-note vault, hybrid fixed 1 of 10 hand-picked questions that keyword missed and improved 1 more; the other 8 were unchanged. That is why keyword stays the default.
+- Earlier result (from docs/EXPLAINER.md): on replayed git histories of 3 open-source repos, links learned from co-use beat popularity by about 22 points recall@10.
+- Repo: https://github.com/b25bb1004-wq/afterthought (Windows installer in Releases). Code written with AI pair programmers; idea and direction by the author.
+
+Writing rules for every draft: plain, specific, human. No em dashes. No hype words (revolutionary, game-changing, supercharge, unlock, seamless). No emoji. State limits honestly. Short sentences.
+
+Child 1 -> docs/drafts/readme_search_by_meaning.md: a README section titled "Search by meaning (optional)" (under 200 words): what it does, how to enable it (put the potion-base-8M folder in the data folder under models/, or pass --model <dir> to amem-mcp, or set AMEM_MODEL), the three modes, and the honest results in two sentences.
+Child 2 -> docs/drafts/awesome_mcp_servers.md: (a) one list entry line in the awesome-mcp-servers style: `- [b25bb1004-wq/afterthought](https://github.com/b25bb1004-wq/afterthought) 🦀 🏠 🪟 - <one sentence, under 30 words>` (those three legend emoji are the list's own legend for Rust, local, Windows, and are the only emoji allowed), (b) a pull request title and a 4-6 line PR description.
+Child 3 -> docs/drafts/reddit_posts.md: two posts, one for r/ObsidianMD and one for r/ClaudeAI, each with a title (under 90 characters) and a body (150-250 words) that leads with the problem the reader has, shows what the app does, gives the honest numbers including where it does not help, and ends with the repo link and a request for feedback. Mention it is Windows-first and free (MIT).
+
+Final report: at most 6 lines: which files exist and their word counts.
