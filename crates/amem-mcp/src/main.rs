@@ -41,10 +41,11 @@ fn run() -> Result<()> {
     if let Some(dir) = import_dir {
         let r = store.import_markdown_dir(&dir)?;
         eprintln!(
-            "amem-mcp: imported {}: {} added, {} updated, {} links, {} skipped",
+            "amem-mcp: imported {}: {} added, {} updated, {} removed, {} links, {} skipped",
             dir.display(),
             r.added,
             r.updated,
+            r.removed,
             r.links,
             r.skipped
         );

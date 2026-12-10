@@ -4,7 +4,7 @@
 use crate::{ImportReport, Store, add_tx, link_tx, now_ms, update_tx};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -88,6 +88,30 @@ fn upsert_tx(c: &Connection, f: &Path, title: &str, body: &str, now: i64) -> Res
     })
 }
 
+/// The folder is the source of truth: drop memories imported from under `dir` whose file is gone
+/// (deleted, renamed, or moved into a hidden folder). Unreadable files still count as present.
+fn prune_missing_tx(c: &Connection, dir: &Path, files: &[PathBuf]) -> Result<usize> {
+    let mut prefix = dir.to_string_lossy().replace('\\', "/");
+    if !prefix.ends_with('/') {
+        prefix.push('/');
+    }
+    let present: HashSet<String> = files
+        .iter()
+        .map(|f| f.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let mut stmt = c.prepare("SELECT id, source FROM memories WHERE source IS NOT NULL")?;
+    let stale: Vec<i64> = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .filter_map(|row| row.ok())
+        .filter(|(_, s)| s.starts_with(&prefix) && !present.contains(s))
+        .map(|(id, _)| id)
+        .collect();
+    for id in &stale {
+        c.execute("DELETE FROM memories WHERE id = ?1", [id])?;
+    }
+    Ok(stale.len())
+}
+
 impl Store {
     /// Write-through for a single markdown file that already exists on disk: upsert it by path
     /// (same identity as `import_markdown_dir`) and link its `[[wikilinks]]` to memories with
@@ -139,6 +163,7 @@ impl Store {
                 by_title.insert(title.to_lowercase(), id);
                 bodies.push((id, body));
             }
+            rep.removed = prune_missing_tx(c, dir, &files)?;
             for (id, body) in &bodies {
                 for target in wikilinks(body) {
                     if let Some(&t) = by_title.get(&target.to_lowercase())

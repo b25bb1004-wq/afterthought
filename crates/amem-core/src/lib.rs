@@ -95,6 +95,9 @@ pub struct ImportReport {
     pub updated: usize,
     pub links: usize,
     pub skipped: usize,
+    /// Memories whose file under the imported folder no longer exists.
+    #[serde(default)]
+    pub removed: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -258,6 +258,14 @@ fn markdown_import_is_idempotent_and_respects_blocks() {
         (0, 1, 0),
         "re-sync keeps the dismissal"
     );
+    // A file moved into a hidden folder leaves the store; a hand-added memory stays.
+    let manual = s.add("manual", "typed by hand", None).unwrap();
+    std::fs::create_dir_all(dir.join(".archive")).unwrap();
+    std::fs::rename(dir.join("Beta.md"), dir.join(".archive").join("Beta.md")).unwrap();
+    let r4 = s.import_markdown_dir(&dir).unwrap();
+    assert_eq!((r4.added, r4.removed), (0, 1));
+    assert!(s.get(beta).unwrap().is_none());
+    assert!(s.get(alpha).unwrap().is_some() && s.get(manual).unwrap().is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
