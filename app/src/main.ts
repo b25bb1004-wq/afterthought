@@ -313,6 +313,7 @@ const dom = {
   graphCardTitle: byId<HTMLElement>("graph-card-title"),
   graphCardMeta: byId<HTMLElement>("graph-card-meta"),
   graphCounts: byId<HTMLElement>("graph-counts"),
+  graphTitle: byId<HTMLElement>("graph-title"),
   graphNodes: byId<HTMLUListElement>("graph-nodes"),
   graphSearch: byId<HTMLInputElement>("graph-search"),
   graphEmpty: byId<HTMLElement>("graph-empty"),
@@ -2649,10 +2650,55 @@ function drawGalaxy(): void {
   placeGraphOverlays(projected, hub);
 }
 
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function boxesOverlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/** Where the card goes: beside the hub, else below or above it, never over the title. */
+function placeGraphCard(hub: Projected, w: number, h: number, avoid: Box): Box {
+  const view = graphViewport;
+  const options: Box[] = [
+    { x: hub.x + 14, y: hub.y - h / 2, w, h },
+    { x: hub.x - 14 - w, y: hub.y - h / 2, w, h },
+    { x: hub.x - w / 2, y: hub.y + 16, w, h },
+    { x: hub.x - w / 2, y: hub.y - 16 - h, w, h },
+  ];
+  const inView = (b: Box) =>
+    b.x >= 12 && b.y >= 12 && b.x + b.w <= view.width - 12 && b.y + b.h <= view.height - 12;
+  return options.find((b) => inView(b) && !boxesOverlap(b, avoid)) ?? options.find(inView) ?? options[0];
+}
+
 /** Neighbour labels and the hover card are DOM, so they use the app's fonts and stay crisp. */
 function placeGraphOverlays(projected: Map<number, Projected>, hub: number | null): void {
   const scene = galaxy;
+  const stage = dom.graphCanvas.getBoundingClientRect();
+  const t = dom.graphTitle.getBoundingClientRect();
+  const titleBox: Box = { x: t.left - stage.left, y: t.top - stage.top, w: t.width, h: t.height };
+  const hubStar = scene && hub !== null ? scene.layout.byId.get(hub) : undefined;
+  const hubPoint = hub !== null ? projected.get(hub) : undefined;
+
+  let cardBox: Box | null = null;
+  if (hubStar && hubPoint) {
+    dom.graphCardTitle.textContent = hubStar.title;
+    const usesWord = hubStar.uses === 1 ? "use" : "uses";
+    const linksWord = hubStar.degree === 1 ? "link" : "links";
+    dom.graphCardMeta.textContent = `${hubStar.uses} ${usesWord} · ${hubStar.degree} ${linksWord}`;
+    dom.graphCard.hidden = false;
+    cardBox = placeGraphCard(hubPoint, dom.graphCard.offsetWidth, dom.graphCard.offsetHeight, titleBox);
+    dom.graphCard.style.transform = `translate(${cardBox.x.toFixed(1)}px, ${cardBox.y.toFixed(1)}px)`;
+  } else {
+    dom.graphCard.hidden = true;
+  }
+
   const labels: HTMLSpanElement[] = [];
+  const taken: Box[] = cardBox ? [titleBox, cardBox] : [titleBox];
   if (scene && hub !== null) {
     const searching = dom.graphSearch.value.trim().length > 0;
     const ids = searching ? graphMatches : [...(scene.adjacency.get(hub) ?? [])];
@@ -2664,33 +2710,19 @@ function placeGraphOverlays(projected: Map<number, Projected>, hub: number | nul
     for (const star of picked) {
       const p = projected.get(star.id);
       if (!p) continue;
+      const text = truncateGraphLabel(star.title);
+      // Geist Mono at 11 px is about 6.6 px per character; a label that would collide is dropped.
+      const box: Box = { x: p.x + 8, y: p.y - 7, w: Math.min(220, text.length * 6.6), h: 14 };
+      if (taken.some((b) => boxesOverlap(b, box))) continue;
+      taken.push(box);
       const label = document.createElement("span");
       label.className = searching ? "graph-label is-match" : "graph-label";
-      label.textContent = truncateGraphLabel(star.title);
-      label.style.transform = `translate(${(p.x + 8).toFixed(1)}px, ${(p.y - 7).toFixed(1)}px)`;
+      label.textContent = text;
+      label.style.transform = `translate(${box.x.toFixed(1)}px, ${box.y.toFixed(1)}px)`;
       labels.push(label);
     }
   }
   dom.graphLabels.replaceChildren(...labels);
-
-  const hubStar = scene && hub !== null ? scene.layout.byId.get(hub) : undefined;
-  const hubPoint = hub !== null ? projected.get(hub) : undefined;
-  if (!hubStar || !hubPoint) {
-    dom.graphCard.hidden = true;
-    return;
-  }
-  dom.graphCardTitle.textContent = hubStar.title;
-  const usesWord = hubStar.uses === 1 ? "use" : "uses";
-  const linksWord = hubStar.degree === 1 ? "link" : "links";
-  dom.graphCardMeta.textContent = `${hubStar.uses} ${usesWord} · ${hubStar.degree} ${linksWord}`;
-  dom.graphCard.hidden = false;
-  const cardW = dom.graphCard.offsetWidth;
-  const cardH = dom.graphCard.offsetHeight;
-  let x = hubPoint.x + 14;
-  let y = hubPoint.y - cardH / 2;
-  if (x + cardW > graphViewport.width - 12) x = hubPoint.x - 14 - cardW;
-  y = Math.min(Math.max(12, y), graphViewport.height - cardH - 12);
-  dom.graphCard.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
 }
 
 function fitGraphCamera(): Camera {
@@ -2806,6 +2838,7 @@ function renderGraph(): void {
     graphMatches = [];
     dom.graphNodes.replaceChildren();
     dom.graphHint.hidden = true;
+    dom.graphTitle.hidden = true;
     dom.graphEmpty.hidden = false;
     dom.graphMeta.textContent = "0 nodes";
     dom.graphCounts.textContent = "0 notes";
@@ -2814,6 +2847,7 @@ function renderGraph(): void {
   }
 
   dom.graphHint.hidden = false;
+  dom.graphTitle.hidden = false;
   dom.graphEmpty.hidden = true;
   galaxy = buildGalaxyScene(data);
   updateGraphMatches();
