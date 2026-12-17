@@ -480,87 +480,112 @@
           </div>
 
           <section id="graph-view" class="graph-view" hidden aria-label="Memory graph">
-            <div class="graph-toolbar">
-              <div class="graph-toolbar-left">
-                <div class="segmented" id="graph-scope-segmented" role="group" aria-label="Graph scope">
-                  <button
-                    type="button"
-                    id="btn-graph-around"
-                    class="segmented-btn"
-                    aria-pressed="false"
-                  >
-                    Around this note
-                  </button>
-                  <button
-                    type="button"
-                    id="btn-graph-most-used"
-                    class="segmented-btn"
-                    aria-pressed="true"
-                  >
-                    Most used
-                  </button>
-                </div>
-                <span id="graph-meta" class="graph-meta"></span>
-              </div>
-
-              <div class="graph-toolbar-right">
-                <span class="graph-legend" aria-hidden="true">
-                  <span class="legend-item">
-                    <span class="legend-line legend-line-linked"></span>
-                    <span>Linked</span>
-                  </span>
-                  <span class="legend-item">
-                    <span class="legend-line legend-line-learned"></span>
-                    <span>Learned</span>
-                  </span>
-                </span>
-                <div class="graph-zoom-group" role="group" aria-label="Zoom controls">
-                  <button
-                    type="button"
-                    id="btn-graph-zoom-out"
-                    class="icon-btn"
-                    aria-label="Zoom out"
-                    title="Zoom out"
-                  ></button>
-                  <button
-                    type="button"
-                    id="btn-graph-zoom-in"
-                    class="icon-btn"
-                    aria-label="Zoom in"
-                    title="Zoom in"
-                  ></button>
-                  <button
-                    type="button"
-                    id="btn-graph-fit"
-                    class="btn btn-sm"
-                    title="Fit graph to view"
-                  >
-                    Fit
-                  </button>
-                  <button
-                    type="button"
-                    id="btn-close-graph"
-                    class="btn btn-sm"
-                    title="Return to note (Esc)"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            </div>
-
             <div id="graph-stage" class="graph-stage">
-              <svg id="graph-svg" class="graph-svg" aria-label="Memory graph">
-                <g id="graph-viewport"></g>
-              </svg>
+              <canvas id="graph-canvas" class="graph-canvas" aria-hidden="true"></canvas>
+
+              <div class="graph-title" aria-hidden="true">
+                <p class="graph-wordmark">Afterthought</p>
+                <p class="graph-caps">Memory graph</p>
+                <p class="graph-caps graph-counts" id="graph-counts"></p>
+              </div>
+
+              <div id="graph-labels" class="graph-labels" aria-hidden="true"></div>
+
+              <div id="graph-card" class="graph-card" hidden aria-hidden="true">
+                <p class="graph-card-title" id="graph-card-title"></p>
+                <p class="graph-card-meta" id="graph-card-meta"></p>
+              </div>
+
+              <div class="graph-toolbar">
+                <div class="graph-toolbar-left">
+                  <div class="segmented" id="graph-scope-segmented" role="group" aria-label="Graph scope">
+                    <button
+                      type="button"
+                      id="btn-graph-around"
+                      class="segmented-btn"
+                      aria-pressed="false"
+                    >
+                      Around this note
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-graph-most-used"
+                      class="segmented-btn"
+                      aria-pressed="true"
+                    >
+                      Most used
+                    </button>
+                  </div>
+                  <span id="graph-meta" class="graph-meta"></span>
+                </div>
+
+                <label class="graph-search">
+                  <span class="visually-hidden">Search notes in the graph</span>
+                  <input
+                    type="search"
+                    id="graph-search"
+                    class="graph-search-input"
+                    placeholder="Search notes"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <kbd class="graph-search-key" aria-hidden="true">/</kbd>
+                </label>
+
+                <div class="graph-toolbar-right">
+                  <div class="graph-zoom-group" role="group" aria-label="Zoom controls">
+                    <button
+                      type="button"
+                      id="btn-graph-zoom-out"
+                      class="graph-btn graph-btn-icon"
+                      aria-label="Zoom out"
+                      title="Zoom out"
+                    ></button>
+                    <button
+                      type="button"
+                      id="btn-graph-zoom-in"
+                      class="graph-btn graph-btn-icon"
+                      aria-label="Zoom in"
+                      title="Zoom in"
+                    ></button>
+                    <button
+                      type="button"
+                      id="btn-graph-fit"
+                      class="graph-btn"
+                      title="Fit graph to view (F)"
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-close-graph"
+                      class="graph-btn"
+                      title="Return to note (Esc)"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <ul id="graph-nodes" class="visually-hidden" aria-label="Notes in the graph"></ul>
+
               <div id="graph-empty" class="graph-empty" hidden>
-                <p class="quiet-empty">
+                <p class="graph-empty-text">
                   No memories to map yet. Create or import memories to see how they connect.
                 </p>
               </div>
-              <p class="graph-hint" id="graph-hint">
-                Click to open &middot; Shift+click to recentre &middot; Drag to pan &middot; Scroll to zoom
-              </p>
+
+              <div class="graph-footer" id="graph-hint" aria-hidden="true">
+                <p class="graph-tagline">Every note a node. Every link a line.</p>
+                <p class="graph-keys">
+                  <span><b>Drag</b> · orbit</span>
+                  <span><b>Wheel</b> · zoom</span>
+                  <span><b>Click</b> · read</span>
+                  <span><b>/</b> · query</span>
+                  <span><b>F</b> · fit</span>
+                </p>
+              </div>
             </div>
           </section>
         </main>

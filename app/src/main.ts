@@ -18,14 +18,21 @@ import {
   groupConnections,
 } from "./format";
 import {
-  computeFitTransform,
-  layoutGraph,
-  selectVisibleLabelIds,
-  truncateGraphLabel,
-  type FitTransform,
-  type GraphLayout,
-  type Point,
-} from "./graph";
+  defaultHubId,
+  layoutGalaxy,
+  pickStar,
+  placeOnRing,
+  project,
+  seededRandom,
+  type Camera,
+  type GalaxyLayout,
+  type PickTarget,
+  type Projected,
+  type Star,
+  type Vec3,
+  type Viewport,
+} from "./galaxy";
+import { truncateGraphLabel } from "./graph";
 import { createIcon, type IconName } from "./icons";
 import { plainSnippet, renderMarkdown } from "./markdown";
 import { motionOK, safeAnimate } from "./motion";
@@ -46,7 +53,6 @@ import type {
   Suggestion,
 } from "./types";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const SEARCH_MODE_STORAGE_KEY = "afterthought.searchMode";
 const DRAWER_STORAGE_KEY = "afterthought.drawerOpen";
 const DRAWER_PUSH_MIN_WIDTH = 1100;
@@ -63,9 +69,6 @@ const RECENT_LIMIT = 60;
 const SEARCH_LIMIT = 30;
 const RECALL_LIMIT = 16;
 const GRAPH_LIMIT = 120;
-const GRAPH_MIN_SCALE = 0.15;
-const GRAPH_FIT_MAX_SCALE = 3.0;
-const GRAPH_MAX_SCALE = 4.0;
 
 type ListMode = "recent" | "search";
 type EditorMode = "read" | "edit";
@@ -77,27 +80,6 @@ interface SessionTrailEntry {
   usedAt: number;
 }
 
-type GraphTransform = FitTransform;
-
-interface RenderedGraphEdge {
-  a: number;
-  b: number;
-  line: SVGLineElement;
-  p1: Point;
-  p2: Point;
-  dualOffset: number;
-}
-
-interface RenderedGraphNode {
-  id: number;
-  x: number;
-  y: number;
-  g: SVGGElement;
-  inner: SVGGElement;
-  labelWrap: SVGGElement;
-  label: SVGTextElement;
-  isLabeled: boolean;
-}
 
 type PaletteMemoryItem = {
   id: number;
@@ -152,9 +134,6 @@ interface AppModel {
   graphScope: GraphScope;
   graphFocusId: number | null;
   graphData: GraphData | null;
-  graphLayout: GraphLayout | null;
-  graphPositions: Map<number, Point>;
-  graphTransform: GraphTransform;
 }
 
 const state: AppModel = {
@@ -200,9 +179,6 @@ const state: AppModel = {
   graphScope: "most_used",
   graphFocusId: null,
   graphData: null,
-  graphLayout: null,
-  graphPositions: new Map(),
-  graphTransform: { tx: 0, ty: 0, scale: 1 },
 };
 
 let searchTimer: number | null = null;
@@ -221,14 +197,6 @@ let graphSeq = 0;
 let previewTarget: HTMLButtonElement | null = null;
 let lastRecallNoteId: number | null = null;
 
-let panState: { pointerId: number; lastX: number; lastY: number } | null = null;
-let renderedGraphEdges: RenderedGraphEdge[] = [];
-let renderedGraphNodes: RenderedGraphNode[] = [];
-let renderedLabelsGroup: SVGGElement | null = null;
-let graphAdjacency = new Map<number, Set<number>>();
-let hoveredGraphNodeId: number | null = null;
-let focusedGraphNodeId: number | null = null;
-let lastRenderedGraphScale = 1;
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -236,14 +204,6 @@ function byId<T extends HTMLElement>(id: string): T {
     throw new Error(`Missing required element #${id}`);
   }
   return el as T;
-}
-
-function bySvgId<T extends SVGElement>(id: string): T {
-  const el = document.getElementById(id);
-  if (!el) {
-    throw new Error(`Missing required SVG element #${id}`);
-  }
-  return el as unknown as T;
 }
 
 const dom = {
@@ -347,8 +307,14 @@ const dom = {
   btnGraphZoomIn: byId<HTMLButtonElement>("btn-graph-zoom-in"),
   btnGraphFit: byId<HTMLButtonElement>("btn-graph-fit"),
   btnCloseGraph: byId<HTMLButtonElement>("btn-close-graph"),
-  graphSvg: bySvgId<SVGSVGElement>("graph-svg"),
-  graphViewport: bySvgId<SVGGElement>("graph-viewport"),
+  graphCanvas: byId<HTMLCanvasElement>("graph-canvas"),
+  graphLabels: byId<HTMLElement>("graph-labels"),
+  graphCard: byId<HTMLElement>("graph-card"),
+  graphCardTitle: byId<HTMLElement>("graph-card-title"),
+  graphCardMeta: byId<HTMLElement>("graph-card-meta"),
+  graphCounts: byId<HTMLElement>("graph-counts"),
+  graphNodes: byId<HTMLUListElement>("graph-nodes"),
+  graphSearch: byId<HTMLInputElement>("graph-search"),
   graphEmpty: byId<HTMLElement>("graph-empty"),
   graphHint: byId<HTMLElement>("graph-hint"),
 
@@ -1588,8 +1554,8 @@ async function refreshRecall(
     state.suggestions = suggestions;
     renderRecall(drawLearnedIds);
     onRendered?.();
-    if (state.graphOpen && state.graphLayout) {
-      renderGraphSvg();
+    if (state.graphOpen && galaxy) {
+      scheduleGraphDraw();
     }
     return;
   }
@@ -1597,8 +1563,8 @@ async function refreshRecall(
   state.suggestions = [];
   renderRecall(undefined, false);
   onRendered?.();
-  if (state.graphOpen && state.graphLayout) {
-    renderGraphSvg();
+  if (state.graphOpen && galaxy) {
+    scheduleGraphDraw();
   }
 }
 
@@ -2321,104 +2287,462 @@ function trapFocusInContainer(container: HTMLElement, e: KeyboardEvent): void {
   }
 }
 
-/* Graph view */
+/* Graph view: a dark note galaxy on one canvas. Nothing animates on its own: every
+   redraw comes from an event (drag, hover, wheel, resize, search) or a short camera ease,
+   so the view costs no CPU while idle. */
 
-function getGraphStageSize(): { width: number; height: number } {
-  const rect = dom.graphSvg.getBoundingClientRect();
-  return {
-    width: rect.width > 40 ? rect.width : 800,
-    height: rect.height > 40 ? rect.height : 600,
+const GRAPH_DEFAULT_CAMERA: Camera = { yaw: 0.55, pitch: 0.42, distance: 560, zoom: 1 };
+const GRAPH_MIN_ZOOM = 0.4;
+const GRAPH_MAX_ZOOM = 4;
+const GRAPH_MIN_PITCH = 0.08;
+const GRAPH_MAX_PITCH = 1.25;
+const GRAPH_DRAG_THRESHOLD_PX = 4;
+const GRAPH_PICK_REACH_PX = 12;
+const GRAPH_EASE_MS = 420;
+const GRAPH_MAX_LABELS = 16;
+const GRAPH_DUST_PER_RING = 1400;
+const GRAPH_GLOBE_RADIUS = 34;
+const G_INK = "237, 231, 218";
+const G_GOLD = "226, 197, 143";
+const G_CORAL = "#FF7A5C";
+
+interface GraphDust {
+  pos: Vec3;
+  alpha: number;
+  size: number;
+}
+
+interface GalaxyScene {
+  layout: GalaxyLayout;
+  dust: GraphDust[];
+  ringPaths: Vec3[][];
+  globe: Vec3[][];
+  adjacency: Map<number, Set<number>>;
+  maxUses: number;
+}
+
+interface GraphDrag {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  orbiting: boolean;
+}
+
+let galaxy: GalaxyScene | null = null;
+let graphCamera: Camera = { ...GRAPH_DEFAULT_CAMERA };
+let graphViewport: Viewport = { width: 0, height: 0 };
+let graphBackground: HTMLCanvasElement | null = null;
+let graphPickTargets: PickTarget[] = [];
+let graphDrawPending = false;
+let graphEase: { from: Camera; to: Camera; start: number } | null = null;
+let graphDrag: GraphDrag | null = null;
+let hoveredStarId: number | null = null;
+let focusedStarId: number | null = null;
+let searchHubId: number | null = null;
+let graphMatches: number[] = [];
+
+function circlePath(radius: number, toWorld: (local: Vec3) => Vec3, steps: number): Vec3[] {
+  const path: Vec3[] = [];
+  for (let k = 0; k <= steps; k += 1) {
+    const a = (k / steps) * Math.PI * 2;
+    path.push(toWorld({ x: radius * Math.cos(a), y: 0, z: radius * Math.sin(a) }));
+  }
+  return path;
+}
+
+function buildGlobe(radius: number): Vec3[][] {
+  const paths: Vec3[][] = [];
+  for (const lat of [-60, -30, 0, 30, 60]) {
+    const phi = (lat * Math.PI) / 180;
+    const y = radius * Math.sin(phi);
+    paths.push(circlePath(radius * Math.cos(phi), (p) => ({ x: p.x, y, z: p.z }), 48));
+  }
+  for (let m = 0; m < 6; m += 1) {
+    const theta = (m / 6) * Math.PI;
+    const cos = Math.cos(theta);
+    const sin = Math.sin(theta);
+    // A meridian is a circle in a vertical plane turned by theta about the y axis.
+    paths.push(circlePath(radius, (p) => ({ x: p.x * cos, y: p.z, z: p.x * sin }), 48));
+  }
+  return paths;
+}
+
+function buildGalaxyScene(data: GraphData): GalaxyScene {
+  const layout = layoutGalaxy(data.nodes, data.edges);
+  const adjacency = new Map<number, Set<number>>();
+  const link = (u: number, v: number) => {
+    let set = adjacency.get(u);
+    if (!set) {
+      set = new Set<number>();
+      adjacency.set(u, set);
+    }
+    set.add(v);
   };
-}
+  for (const e of data.edges) {
+    if (e.a === e.b) continue;
+    link(e.a, e.b);
+    link(e.b, e.a);
+  }
 
-function updateGraphScaledPositions(scale: number): void {
-  for (const edge of renderedGraphEdges) {
-    let x1 = edge.p1.x * scale;
-    let y1 = edge.p1.y * scale;
-    let x2 = edge.p2.x * scale;
-    let y2 = edge.p2.y * scale;
-
-    if (edge.dualOffset !== 0) {
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.hypot(dx, dy);
-      if (len > 1e-6) {
-        const nx = (-dy / len) * edge.dualOffset;
-        const ny = (dx / len) * edge.dualOffset;
-        x1 += nx;
-        y1 += ny;
-        x2 += nx;
-        y2 += ny;
-      }
+  const dust: GraphDust[] = [];
+  const ringPaths: Vec3[][] = [];
+  layout.rings.forEach((ring, i) => {
+    ringPaths.push(circlePath(ring.radius, (p) => placeOnRing(ring, p), 160));
+    const rand = seededRandom(9001 + i);
+    for (let k = 0; k < GRAPH_DUST_PER_RING; k += 1) {
+      const a = rand() * Math.PI * 2;
+      // The sum of two randoms bunches the dust toward the ring line.
+      const r = ring.radius * (1 + (rand() + rand() - 1) * 0.12);
+      const lift = ring.radius * 0.03 * (rand() + rand() - 1);
+      dust.push({
+        pos: placeOnRing(ring, { x: r * Math.cos(a), y: lift, z: r * Math.sin(a) }),
+        alpha: 0.15 + 0.55 * rand(),
+        size: rand() < 0.08 ? 1.6 : 1,
+      });
     }
-
-    edge.line.setAttribute("x1", x1.toFixed(2));
-    edge.line.setAttribute("y1", y1.toFixed(2));
-    edge.line.setAttribute("x2", x2.toFixed(2));
-    edge.line.setAttribute("y2", y2.toFixed(2));
-  }
-
-  for (const node of renderedGraphNodes) {
-    const transform = `translate(${(node.x * scale).toFixed(2)} ${(node.y * scale).toFixed(2)})`;
-    node.g.setAttribute("transform", transform);
-    node.labelWrap.setAttribute("transform", transform);
-  }
-}
-
-function applyGraphTransform(forceScaleUpdate = false): void {
-  const { tx, ty, scale } = state.graphTransform;
-  // Keep #graph-viewport unscaled (translation only) so circles and 12 px labels stay crisp at any zoom.
-  dom.graphViewport.setAttribute("transform", `translate(${tx.toFixed(2)} ${ty.toFixed(2)})`);
-  if (forceScaleUpdate || scale !== lastRenderedGraphScale) {
-    updateGraphScaledPositions(scale);
-    lastRenderedGraphScale = scale;
-  }
-}
-
-function fitGraphToView(): void {
-  const layout = state.graphLayout;
-  if (!layout || layout.nodes.length === 0) return;
-  const { width, height } = getGraphStageSize();
-  const focusId = activeGraphFocusId();
-  const visibleLabels = selectVisibleLabelIds(
-    layout.nodes,
-    focusId ?? state.openMemory?.id ?? null,
-    20,
-  );
-  const labelHalfWidths = new Map<number, number>();
-  for (const entry of renderedGraphNodes) {
-    if (!entry.isLabeled) continue;
-    const measured = entry.label.getComputedTextLength();
-    if (Number.isFinite(measured) && measured > 0) {
-      labelHalfWidths.set(entry.id, measured / 2 + 4);
-    }
-  }
-  state.graphTransform = computeFitTransform(layout.nodes, width, height, {
-    visibleLabelIds: visibleLabels,
-    labelHalfWidths,
-    minScale: GRAPH_MIN_SCALE,
-    maxScale: GRAPH_FIT_MAX_SCALE,
-    fillRatio: 0.85,
   });
-  applyGraphTransform();
+
+  const maxUses = layout.stars.reduce((m, s) => Math.max(m, s.uses), 0);
+  return { layout, dust, ringPaths, globe: buildGlobe(GRAPH_GLOBE_RADIUS), adjacency, maxUses };
 }
 
-function zoomGraphAt(factor: number, screenX: number, screenY: number): void {
-  const prev = state.graphTransform;
-  const nextScale = Math.min(GRAPH_MAX_SCALE, Math.max(GRAPH_MIN_SCALE, prev.scale * factor));
-  if (nextScale === prev.scale) return;
-  const ratio = nextScale / prev.scale;
-  state.graphTransform = {
-    tx: screenX - (screenX - prev.tx) * ratio,
-    ty: screenY - (screenY - prev.ty) * ratio,
-    scale: nextScale,
-  };
-  applyGraphTransform();
+/** Grey nebula and far stars, painted once per canvas size. */
+function paintGraphBackground(width: number, height: number): HTMLCanvasElement {
+  const bg = document.createElement("canvas");
+  bg.width = width;
+  bg.height = height;
+  const ctx = bg.getContext("2d");
+  if (!ctx) return bg;
+  ctx.fillStyle = "#08080A";
+  ctx.fillRect(0, 0, width, height);
+  const rand = seededRandom(424242);
+  for (let i = 0; i < 16; i += 1) {
+    const x = width * (0.15 + 0.7 * rand());
+    const y = height * (0.12 + 0.5 * rand());
+    const r = Math.max(width, height) * (0.08 + 0.18 * rand());
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const tone = Math.round(120 + 40 * rand());
+    g.addColorStop(0, `rgba(${tone}, ${tone}, ${tone - 4}, ${0.05 + 0.05 * rand()})`);
+    g.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  }
+  const stars = Math.round((width * height) / 5000);
+  for (let i = 0; i < stars; i += 1) {
+    ctx.globalAlpha = 0.15 + 0.55 * rand();
+    ctx.fillStyle = "#EDE7DA";
+    const s = rand() < 0.1 ? 1.5 : 0.8;
+    ctx.fillRect(width * rand(), height * rand(), s, s);
+  }
+  ctx.globalAlpha = 1;
+  return bg;
 }
 
-function zoomGraphCenter(factor: number): void {
-  const { width, height } = getGraphStageSize();
-  zoomGraphAt(factor, width / 2, height / 2);
+/** Matches the canvas backing store to its CSS size; false while the view has no size. */
+function syncGraphCanvasSize(): boolean {
+  const rect = dom.graphCanvas.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return false;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(rect.width * dpr);
+  const h = Math.round(rect.height * dpr);
+  if (dom.graphCanvas.width !== w || dom.graphCanvas.height !== h || !graphBackground) {
+    dom.graphCanvas.width = w;
+    dom.graphCanvas.height = h;
+    graphBackground = paintGraphBackground(w, h);
+  }
+  graphViewport = { width: rect.width, height: rect.height };
+  return true;
+}
+
+function scheduleGraphDraw(): void {
+  if (graphDrawPending) return;
+  graphDrawPending = true;
+  requestAnimationFrame(drawGraphFrame);
+}
+
+function drawGraphFrame(now: number): void {
+  graphDrawPending = false;
+  if (!state.graphOpen || dom.graphView.hidden || document.hidden) return;
+  if (graphEase) {
+    const t = Math.min(1, Math.max(0, (now - graphEase.start) / GRAPH_EASE_MS));
+    const k = 1 - Math.pow(1 - t, 3);
+    const { from, to } = graphEase;
+    graphCamera = {
+      yaw: from.yaw + (to.yaw - from.yaw) * k,
+      pitch: from.pitch + (to.pitch - from.pitch) * k,
+      distance: from.distance + (to.distance - from.distance) * k,
+      zoom: from.zoom + (to.zoom - from.zoom) * k,
+    };
+    if (t < 1) {
+      scheduleGraphDraw();
+    } else {
+      graphEase = null;
+    }
+  }
+  drawGalaxy();
+}
+
+/** A short eased camera move that then stops; instant under reduced motion. */
+function moveGraphCamera(to: Camera): void {
+  if (!motionOK()) {
+    graphEase = null;
+    graphCamera = to;
+  } else {
+    graphEase = { from: { ...graphCamera }, to, start: performance.now() };
+  }
+  scheduleGraphDraw();
+}
+
+function strokeProjectedPath(ctx: CanvasRenderingContext2D, path: Vec3[]): void {
+  ctx.beginPath();
+  let pen = false;
+  for (const point of path) {
+    const p = project(point, graphCamera, graphViewport);
+    if (!p) {
+      pen = false;
+      continue;
+    }
+    if (pen) {
+      ctx.lineTo(p.x, p.y);
+    } else {
+      ctx.moveTo(p.x, p.y);
+      pen = true;
+    }
+  }
+  ctx.stroke();
+}
+
+function activeHubId(): number | null {
+  if (!galaxy) return null;
+  for (const id of [hoveredStarId, focusedStarId, searchHubId, activeGraphFocusId()]) {
+    if (id !== null && galaxy.layout.byId.has(id)) return id;
+  }
+  return defaultHubId(galaxy.layout);
+}
+
+function drawGalaxy(): void {
+  const ctx = dom.graphCanvas.getContext("2d");
+  if (!ctx || !syncGraphCanvasSize() || !graphBackground) return;
+  const dpr = dom.graphCanvas.width / graphViewport.width;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(graphBackground, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const scene = galaxy;
+  if (!scene) {
+    graphPickTargets = [];
+    placeGraphOverlays(new Map(), null);
+    return;
+  }
+
+  ctx.lineWidth = 0.6;
+  ctx.strokeStyle = `rgba(${G_INK}, 0.12)`;
+  for (const path of scene.ringPaths) strokeProjectedPath(ctx, path);
+  ctx.strokeStyle = `rgba(${G_INK}, 0.28)`;
+  for (const path of scene.globe) strokeProjectedPath(ctx, path);
+
+  ctx.fillStyle = `rgb(${G_GOLD})`;
+  for (const d of scene.dust) {
+    const p = project(d.pos, graphCamera, graphViewport);
+    if (!p) continue;
+    ctx.globalAlpha = d.alpha;
+    ctx.fillRect(p.x, p.y, d.size, d.size);
+  }
+  ctx.globalAlpha = 1;
+
+  const projected = new Map<number, Projected>();
+  for (const star of scene.layout.stars) {
+    const p = project(star.pos, graphCamera, graphViewport);
+    if (p) projected.set(star.id, p);
+  }
+
+  const hub = activeHubId();
+  const neighbours = hub !== null ? (scene.adjacency.get(hub) ?? new Set<number>()) : new Set<number>();
+  const hubPoint = hub !== null ? projected.get(hub) : undefined;
+
+  // Every link is a faint line; the hub's links become rays.
+  ctx.lineWidth = 0.5;
+  ctx.strokeStyle = `rgba(${G_INK}, 0.06)`;
+  ctx.beginPath();
+  for (const [id, set] of scene.adjacency) {
+    const a = projected.get(id);
+    if (!a || id === hub) continue;
+    for (const other of set) {
+      if (other < id || other === hub) continue;
+      const b = projected.get(other);
+      if (!b) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+  }
+  ctx.stroke();
+
+  if (hubPoint) {
+    const glow = ctx.createRadialGradient(hubPoint.x, hubPoint.y, 0, hubPoint.x, hubPoint.y, 34);
+    glow.addColorStop(0, "rgba(255, 244, 222, 0.35)");
+    glow.addColorStop(1, "rgba(255, 244, 222, 0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(hubPoint.x - 34, hubPoint.y - 34, 68, 68);
+    ctx.lineWidth = 0.9;
+    for (const other of neighbours) {
+      const b = projected.get(other);
+      if (!b) continue;
+      const ray = ctx.createLinearGradient(hubPoint.x, hubPoint.y, b.x, b.y);
+      ray.addColorStop(0, "rgba(255, 248, 234, 0.9)");
+      ray.addColorStop(1, `rgba(${G_GOLD}, 0.3)`);
+      ctx.strokeStyle = ray;
+      ctx.beginPath();
+      ctx.moveTo(hubPoint.x, hubPoint.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+  }
+
+  const openId = state.openMemory?.id ?? null;
+  const suggested = new Set(state.suggestions.map((s) => s.id));
+  const matchSet = new Set(graphMatches);
+  const searching = dom.graphSearch.value.trim().length > 0;
+  const refScale = (Math.min(graphViewport.width, graphViewport.height) * graphCamera.zoom) / graphCamera.distance;
+  const order = scene.layout.stars
+    .filter((s) => projected.has(s.id))
+    .sort((a, b) => (projected.get(b.id)?.depth ?? 0) - (projected.get(a.id)?.depth ?? 0));
+
+  const targets: PickTarget[] = [];
+  for (const star of order) {
+    const p = projected.get(star.id);
+    if (!p) continue;
+    const weight = scene.maxUses > 0 ? Math.sqrt(star.uses / scene.maxUses) : 0;
+    const depthScale = Math.min(1.8, Math.max(0.6, p.scale / refScale));
+    const isHub = star.id === hub;
+    const r = (1.3 + 2.4 * weight) * depthScale + (isHub ? 1.2 : 0);
+    let alpha = Math.min(1, 0.45 + 0.4 * depthScale);
+    if (searching && !matchSet.has(star.id)) alpha *= 0.3;
+    if (neighbours.has(star.id) || isHub) alpha = 1;
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = star.id === openId ? G_CORAL : isHub ? "#FFFFFF" : `rgb(${G_INK})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    if (suggested.has(star.id) || (searching && matchSet.has(star.id))) {
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = `rgba(${G_INK}, 0.35)`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (star.id === focusedStarId) {
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = G_CORAL;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r + 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    targets.push({ id: star.id, x: p.x, y: p.y, depth: p.depth, r: r + 2 });
+  }
+  graphPickTargets = targets;
+  placeGraphOverlays(projected, hub);
+}
+
+/** Neighbour labels and the hover card are DOM, so they use the app's fonts and stay crisp. */
+function placeGraphOverlays(projected: Map<number, Projected>, hub: number | null): void {
+  const scene = galaxy;
+  const labels: HTMLSpanElement[] = [];
+  if (scene && hub !== null) {
+    const searching = dom.graphSearch.value.trim().length > 0;
+    const ids = searching ? graphMatches : [...(scene.adjacency.get(hub) ?? [])];
+    const picked = ids
+      .map((id) => scene.layout.byId.get(id))
+      .filter((s): s is Star => s !== undefined && s.id !== hub && projected.has(s.id))
+      .sort((a, b) => b.uses - a.uses || a.id - b.id)
+      .slice(0, GRAPH_MAX_LABELS);
+    for (const star of picked) {
+      const p = projected.get(star.id);
+      if (!p) continue;
+      const label = document.createElement("span");
+      label.className = searching ? "graph-label is-match" : "graph-label";
+      label.textContent = truncateGraphLabel(star.title);
+      label.style.transform = `translate(${(p.x + 8).toFixed(1)}px, ${(p.y - 7).toFixed(1)}px)`;
+      labels.push(label);
+    }
+  }
+  dom.graphLabels.replaceChildren(...labels);
+
+  const hubStar = scene && hub !== null ? scene.layout.byId.get(hub) : undefined;
+  const hubPoint = hub !== null ? projected.get(hub) : undefined;
+  if (!hubStar || !hubPoint) {
+    dom.graphCard.hidden = true;
+    return;
+  }
+  dom.graphCardTitle.textContent = hubStar.title;
+  const usesWord = hubStar.uses === 1 ? "use" : "uses";
+  const linksWord = hubStar.degree === 1 ? "link" : "links";
+  dom.graphCardMeta.textContent = `${hubStar.uses} ${usesWord} · ${hubStar.degree} ${linksWord}`;
+  dom.graphCard.hidden = false;
+  const cardW = dom.graphCard.offsetWidth;
+  const cardH = dom.graphCard.offsetHeight;
+  let x = hubPoint.x + 14;
+  let y = hubPoint.y - cardH / 2;
+  if (x + cardW > graphViewport.width - 12) x = hubPoint.x - 14 - cardW;
+  y = Math.min(Math.max(12, y), graphViewport.height - cardH - 12);
+  dom.graphCard.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+}
+
+function fitGraphCamera(): Camera {
+  const base: Camera = { ...GRAPH_DEFAULT_CAMERA, yaw: graphCamera.yaw, zoom: 1 };
+  const scene = galaxy;
+  if (!scene || scene.ringPaths.length === 0 || !syncGraphCanvasSize()) return base;
+  const outer = scene.ringPaths[scene.ringPaths.length - 1];
+  const cx = graphViewport.width / 2;
+  const cy = graphViewport.height / 2;
+  let maxDx = 1;
+  let maxDy = 1;
+  for (const point of outer) {
+    const p = project(point, base, graphViewport);
+    if (!p) continue;
+    // Stars and dust reach about 12 % past the ring line.
+    maxDx = Math.max(maxDx, Math.abs(p.x - cx) * 1.12);
+    maxDy = Math.max(maxDy, Math.abs(p.y - cy) * 1.12);
+  }
+  const zoom = Math.min((cx - 24) / maxDx, (cy - 72) / maxDy);
+  return { ...base, zoom: Math.min(GRAPH_MAX_ZOOM, Math.max(GRAPH_MIN_ZOOM, zoom)) };
+}
+
+function fitGraphToView(animate: boolean): void {
+  const target = fitGraphCamera();
+  if (animate) {
+    moveGraphCamera(target);
+  } else {
+    graphEase = null;
+    graphCamera = target;
+    scheduleGraphDraw();
+  }
+}
+
+function zoomGraph(factor: number, animate: boolean): void {
+  const zoom = Math.min(GRAPH_MAX_ZOOM, Math.max(GRAPH_MIN_ZOOM, graphCamera.zoom * factor));
+  if (animate) {
+    moveGraphCamera({ ...graphCamera, zoom });
+  } else {
+    graphEase = null;
+    graphCamera = { ...graphCamera, zoom };
+    scheduleGraphDraw();
+  }
+}
+
+/** Turns the camera so a star faces the viewer on the near side of its ring. */
+function turnGraphToStar(id: number): void {
+  const star = galaxy?.layout.byId.get(id);
+  if (!star) return;
+  let yaw = Math.atan2(-star.pos.x, -star.pos.z);
+  while (yaw - graphCamera.yaw > Math.PI) yaw -= Math.PI * 2;
+  while (yaw - graphCamera.yaw < -Math.PI) yaw += Math.PI * 2;
+  moveGraphCamera({ ...graphCamera, yaw });
 }
 
 function activeGraphFocusId(): number | null {
@@ -2433,268 +2757,85 @@ function updateGraphScopeButtons(): void {
   dom.btnGraphMostUsed.setAttribute("aria-pressed", String(state.graphScope === "most_used"));
 }
 
-function syncGraphHighlight(): void {
-  const activeId = hoveredGraphNodeId ?? focusedGraphNodeId;
-  if (activeId === null) {
-    for (const node of renderedGraphNodes) {
-      node.g.classList.remove("is-dimmed");
-      node.label.classList.remove("is-dimmed", "is-active");
-    }
-    for (const edge of renderedGraphEdges) {
-      edge.line.classList.remove("is-dimmed");
-    }
-    return;
-  }
-
-  const neighbors = graphAdjacency.get(activeId) ?? new Set<number>();
-  for (const node of renderedGraphNodes) {
-    const keep = node.id === activeId || neighbors.has(node.id);
-    const isSelf = node.id === activeId;
-    node.g.classList.toggle("is-dimmed", !keep);
-    node.label.classList.toggle("is-dimmed", !keep);
-    node.label.classList.toggle("is-active", isSelf);
-    if (isSelf && renderedLabelsGroup) {
-      renderedLabelsGroup.appendChild(node.labelWrap);
-    }
-  }
-  for (const edge of renderedGraphEdges) {
-    const keep = edge.a === activeId || edge.b === activeId;
-    edge.line.classList.toggle("is-dimmed", !keep);
-  }
+function recentreGraph(id: number): void {
+  state.graphFocusId = id;
+  state.graphScope = "around";
+  updateGraphScopeButtons();
+  void refreshGraph(false);
 }
 
-function renderGraphSvg(): void {
-  updateGraphScopeButtons();
-  const data = state.graphData;
-  const layout = state.graphLayout;
-  hoveredGraphNodeId = null;
-  focusedGraphNodeId = null;
+function updateGraphMatches(): void {
+  const query = dom.graphSearch.value.trim().toLowerCase();
+  const stars = galaxy?.layout.stars ?? [];
+  graphMatches = query
+    ? stars
+        .filter((s) => s.title.toLowerCase().includes(query))
+        .sort((a, b) => b.uses - a.uses || a.id - b.id)
+        .map((s) => s.id)
+    : [];
+}
 
-  if (!data || !layout || layout.nodes.length === 0) {
-    renderedGraphEdges = [];
-    renderedGraphNodes = [];
-    renderedLabelsGroup = null;
-    graphAdjacency = new Map();
-    dom.graphViewport.replaceChildren();
-    dom.graphSvg.setAttribute("hidden", "");
+function renderGraphNodeList(scene: GalaxyScene): void {
+  const items = [...scene.layout.stars]
+    .sort((a, b) => b.uses - a.uses || a.title.localeCompare(b.title))
+    .map((star) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.id = String(star.id);
+      const usesWord = star.uses === 1 ? "use" : "uses";
+      const linksWord = star.degree === 1 ? "link" : "links";
+      btn.setAttribute("aria-label", `${star.title}, ${star.uses} ${usesWord}, ${star.degree} ${linksWord}`);
+      btn.textContent = star.title;
+      li.appendChild(btn);
+      return li;
+    });
+  dom.graphNodes.replaceChildren(...items);
+}
+
+/** Rebuilds the scene from state.graphData; the canvas redraws on the next frame. */
+function renderGraph(): void {
+  updateGraphScopeButtons();
+  hoveredStarId = null;
+  focusedStarId = null;
+  searchHubId = null;
+  const data = state.graphData;
+
+  if (!data || data.nodes.length === 0) {
+    galaxy = null;
+    graphMatches = [];
+    dom.graphNodes.replaceChildren();
     dom.graphHint.hidden = true;
     dom.graphEmpty.hidden = false;
     dom.graphMeta.textContent = "0 nodes";
+    dom.graphCounts.textContent = "0 notes";
+    scheduleGraphDraw();
     return;
   }
 
-  dom.graphSvg.removeAttribute("hidden");
   dom.graphHint.hidden = false;
   dom.graphEmpty.hidden = true;
+  galaxy = buildGalaxyScene(data);
+  updateGraphMatches();
+  renderGraphNodeList(galaxy);
 
   const focusId = activeGraphFocusId();
-  const focusNode = focusId !== null ? layout.nodes.find((n) => n.id === focusId) : null;
-  const nodeWord = layout.nodes.length === 1 ? "node" : "nodes";
+  const focusStar = focusId !== null ? galaxy.layout.byId.get(focusId) : undefined;
+  const count = data.nodes.length;
+  const nodeWord = count === 1 ? "node" : "nodes";
   const edgeWord = data.edges.length === 1 ? "edge" : "edges";
-  dom.graphMeta.textContent = focusNode
-    ? `Around "${truncateGraphLabel(focusNode.title, 24)}" \u00B7 ${layout.nodes.length} ${nodeWord} \u00B7 ${data.edges.length} ${edgeWord}`
-    : `${layout.nodes.length} ${nodeWord} \u00B7 ${data.edges.length} ${edgeWord}`;
+  dom.graphMeta.textContent = focusStar
+    ? `Around "${truncateGraphLabel(focusStar.title, 24)}" · ${count} ${nodeWord} · ${data.edges.length} ${edgeWord}`
+    : `${count} ${nodeWord} · ${data.edges.length} ${edgeWord}`;
 
-  const posById = layout.positions;
-  const visibleLabels = selectVisibleLabelIds(
-    layout.nodes,
-    focusId ?? state.openMemory?.id ?? null,
-    20,
-  );
-  const openId = state.openMemory?.id ?? null;
-  const suggestionIds = new Set(state.suggestions.map((s) => s.id));
-
-  const adjacency = new Map<number, Set<number>>();
-  const addAdj = (u: number, v: number) => {
-    let set = adjacency.get(u);
-    if (!set) {
-      set = new Set<number>();
-      adjacency.set(u, set);
-    }
-    set.add(v);
-  };
-
-  // Count how many edge kinds share each unordered pair so dual edges stay visibly parallel at any zoom.
-  const pairCounts = new Map<string, number>();
-  for (const e of data.edges) {
-    const key = e.a < e.b ? `${e.a}:${e.b}` : `${e.b}:${e.a}`;
-    pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
-    addAdj(e.a, e.b);
-    addAdj(e.b, e.a);
-  }
-  graphAdjacency = adjacency;
-
-  const edgesGroup = document.createElementNS(SVG_NS, "g");
-  edgesGroup.setAttribute("class", "graph-edges");
-  const nextEdges: RenderedGraphEdge[] = [];
-
-  for (const edge of data.edges) {
-    const p1 = posById.get(edge.a);
-    const p2 = posById.get(edge.b);
-    if (!p1 || !p2) continue;
-
-    const pairKey = edge.a < edge.b ? `${edge.a}:${edge.b}` : `${edge.b}:${edge.a}`;
-    const dualOffset =
-      (pairCounts.get(pairKey) ?? 0) > 1 ? (edge.kind === "linked" ? -2 : 2) : 0;
-
-    const line = document.createElementNS(SVG_NS, "line");
-    if (edge.kind === "linked") {
-      line.setAttribute("class", "graph-edge graph-edge-linked");
-    } else {
-      line.setAttribute("class", "graph-edge graph-edge-learned");
-      const opacity = Math.min(0.95, Math.max(0.35, 0.35 + 0.6 * Math.min(1, edge.weight)));
-      line.setAttribute("stroke-opacity", opacity.toFixed(2));
-    }
-    edgesGroup.appendChild(line);
-    nextEdges.push({ a: edge.a, b: edge.b, line, p1, p2, dualOffset });
-  }
-
-  const nodesGroup = document.createElementNS(SVG_NS, "g");
-  nodesGroup.setAttribute("class", "graph-nodes");
-  const labelsGroup = document.createElementNS(SVG_NS, "g");
-  labelsGroup.setAttribute("class", "graph-labels");
-  labelsGroup.setAttribute("aria-hidden", "true");
-  const nextNodes: RenderedGraphNode[] = [];
-
-  const orderedNodes = [...layout.nodes].sort((a, b) => {
-    const rank = (id: number) => (id === openId ? 2 : id === focusId ? 1 : 0);
-    return rank(a.id) - rank(b.id);
-  });
-
-  for (const node of orderedNodes) {
-    const isOpen = openId === node.id;
-    const isFocus = focusId === node.id;
-    const isLabeled = visibleLabels.has(node.id);
-    const isSuggested = suggestionIds.has(node.id);
-
-    const g = document.createElementNS(SVG_NS, "g");
-    const classes = ["graph-node"];
-    if (isOpen) classes.push("is-open");
-    if (isFocus) classes.push("is-focus");
-    if (isSuggested) classes.push("is-suggested");
-    if (isLabeled) classes.push("is-labeled");
-    g.setAttribute("class", classes.join(" "));
-    g.setAttribute("tabindex", "0");
-    g.setAttribute("role", "button");
-    const usesLabel = node.uses === 1 ? "use" : "uses";
-    const linksLabel = node.degree === 1 ? "link" : "links";
-    g.setAttribute(
-      "aria-label",
-      `${node.title}, ${node.uses} ${usesLabel}, ${node.degree} ${linksLabel}`,
-    );
-    g.dataset.id = String(node.id);
-
-    const titleEl = document.createElementNS(SVG_NS, "title");
-    titleEl.textContent = node.title;
-    g.appendChild(titleEl);
-
-    const inner = document.createElementNS(SVG_NS, "g");
-    inner.setAttribute("class", "graph-node-inner");
-
-    if (isOpen || isSuggested) {
-      const ring = document.createElementNS(SVG_NS, "circle");
-      ring.setAttribute(
-        "class",
-        isOpen ? "graph-node-ring graph-node-ring-open" : "graph-node-ring",
-      );
-      ring.setAttribute("cx", "0");
-      ring.setAttribute("cy", "0");
-      ring.setAttribute("r", (node.radius + (isOpen ? 4.5 : 3.5)).toFixed(2));
-      inner.appendChild(ring);
-    }
-
-    const circle = document.createElementNS(SVG_NS, "circle");
-    circle.setAttribute("class", "graph-node-dot");
-    circle.setAttribute("cx", "0");
-    circle.setAttribute("cy", "0");
-    circle.setAttribute("r", node.radius.toFixed(2));
-    inner.appendChild(circle);
-    g.appendChild(inner);
-
-    const labelWrap = document.createElementNS(SVG_NS, "g");
-    labelWrap.setAttribute("class", "graph-label-wrap");
-    const label = document.createElementNS(SVG_NS, "text");
-    const labelClasses = ["graph-node-label"];
-    if (isLabeled) labelClasses.push("is-labeled");
-    if (isOpen) labelClasses.push("is-open");
-    if (isFocus) labelClasses.push("is-focus");
-    label.setAttribute("class", labelClasses.join(" "));
-    label.setAttribute("x", "0");
-    label.setAttribute("y", (node.radius + 14).toFixed(2));
-    label.setAttribute("text-anchor", "middle");
-    label.dataset.id = String(node.id);
-    label.textContent = truncateGraphLabel(node.title);
-    labelWrap.appendChild(label);
-    labelsGroup.appendChild(labelWrap);
-
-    g.addEventListener("pointerenter", () => {
-      hoveredGraphNodeId = node.id;
-      syncGraphHighlight();
-    });
-    g.addEventListener("pointerleave", () => {
-      if (hoveredGraphNodeId === node.id) {
-        hoveredGraphNodeId = null;
-      }
-      syncGraphHighlight();
-    });
-    g.addEventListener("focus", () => {
-      focusedGraphNodeId = node.id;
-      syncGraphHighlight();
-    });
-    g.addEventListener("blur", () => {
-      if (focusedGraphNodeId === node.id) {
-        focusedGraphNodeId = null;
-      }
-      syncGraphHighlight();
-    });
-
-    g.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (e.shiftKey) {
-        state.graphFocusId = node.id;
-        state.graphScope = "around";
-        updateGraphScopeButtons();
-        void refreshGraph(false);
-      } else {
-        guardUnsaved(() => void openMemoryById(node.id));
-      }
-    });
-
-    g.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (e.shiftKey) {
-          state.graphFocusId = node.id;
-          state.graphScope = "around";
-          updateGraphScopeButtons();
-          void refreshGraph(false);
-        } else {
-          guardUnsaved(() => void openMemoryById(node.id));
-        }
-      }
-    });
-
-    nodesGroup.appendChild(g);
-    nextNodes.push({
-      id: node.id,
-      x: node.x,
-      y: node.y,
-      g,
-      inner,
-      labelWrap,
-      label,
-      isLabeled,
-    });
-  }
-
-  renderedGraphEdges = nextEdges;
-  renderedGraphNodes = nextNodes;
-  renderedLabelsGroup = labelsGroup;
-  dom.graphViewport.replaceChildren(edgesGroup, nodesGroup, labelsGroup);
-  applyGraphTransform(true);
+  let links = 0;
+  for (const set of galaxy.adjacency.values()) links += set.size;
+  links /= 2;
+  dom.graphCounts.textContent = `${count} ${count === 1 ? "note" : "notes"} · ${links} ${links === 1 ? "link" : "links"}`;
+  scheduleGraphDraw();
 }
 
-async function refreshGraph(preservePositions: boolean): Promise<void> {
+async function refreshGraph(keepCamera: boolean): Promise<void> {
   const seq = ++graphSeq;
   let focus = activeGraphFocusId();
   if (state.graphScope === "around" && focus === null) {
@@ -2703,7 +2844,7 @@ async function refreshGraph(preservePositions: boolean): Promise<void> {
   }
 
   try {
-    const hadNodes = (state.graphLayout?.nodes.length ?? 0) > 0;
+    const hadNodes = (galaxy?.layout.stars.length ?? 0) > 0;
     let data = await api.graph(focus, GRAPH_LIMIT);
     if (seq !== graphSeq || !state.graphOpen) return;
 
@@ -2715,22 +2856,11 @@ async function refreshGraph(preservePositions: boolean): Promise<void> {
       if (seq !== graphSeq || !state.graphOpen) return;
     }
 
-    const { width, height } = getGraphStageSize();
-    const layout = layoutGraph(data.nodes, data.edges, {
-      width,
-      height,
-      iterations: 300,
-      focusId: focus,
-      initialPositions: preservePositions ? state.graphPositions : undefined,
-    });
-
     state.graphData = data;
-    state.graphLayout = layout;
-    state.graphPositions = layout.positions;
-    renderGraphSvg();
+    renderGraph();
 
-    if (!preservePositions || !hadNodes) {
-      fitGraphToView();
+    if (!keepCamera || !hadNodes) {
+      fitGraphToView(false);
     }
   } catch (err) {
     showToast(`Failed to load graph: ${errorMessage(err)}`, "error");
@@ -2748,6 +2878,7 @@ function enterGraphMode(): void {
     state.graphFocusId = null;
     state.graphScope = "most_used";
   }
+  dom.graphSearch.value = "";
   renderEditorShell();
   updateGraphScopeButtons();
   void refreshGraph(false);
@@ -2755,8 +2886,9 @@ function enterGraphMode(): void {
 
 function exitGraphMode(): void {
   state.graphOpen = false;
-  panState = null;
-  dom.graphSvg.classList.remove("is-panning");
+  graphDrag = null;
+  graphEase = null;
+  dom.graphCanvas.classList.remove("is-orbiting", "is-over-star");
   renderEditorShell();
   if (state.openMemory && !state.markedUsedForOpen) {
     scheduleDwellUse(state.openMemory.id);
@@ -2948,6 +3080,20 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
       void saveCurrentMemory();
     }
     return;
+  }
+
+  if (state.graphOpen && !mod && !e.altKey && !isTextInputElement(document.activeElement)) {
+    if (e.key === "/") {
+      e.preventDefault();
+      dom.graphSearch.focus();
+      dom.graphSearch.select();
+      return;
+    }
+    if (e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      fitGraphToView(true);
+      return;
+    }
   }
 
   if (
@@ -3145,10 +3291,7 @@ function wireGraphEvents(): void {
   dom.btnGraphAround.addEventListener("click", () => {
     const target = state.graphFocusId ?? state.openMemory?.id ?? null;
     if (target === null) return;
-    state.graphFocusId = target;
-    state.graphScope = "around";
-    updateGraphScopeButtons();
-    void refreshGraph(false);
+    recentreGraph(target);
   });
 
   dom.btnGraphMostUsed.addEventListener("click", () => {
@@ -3157,52 +3300,151 @@ function wireGraphEvents(): void {
     void refreshGraph(false);
   });
 
-  dom.btnGraphZoomIn.addEventListener("click", () => zoomGraphCenter(1.25));
-  dom.btnGraphZoomOut.addEventListener("click", () => zoomGraphCenter(1 / 1.25));
-  dom.btnGraphFit.addEventListener("click", fitGraphToView);
+  dom.btnGraphZoomIn.addEventListener("click", () => zoomGraph(1.25, true));
+  dom.btnGraphZoomOut.addEventListener("click", () => zoomGraph(1 / 1.25, true));
+  dom.btnGraphFit.addEventListener("click", () => fitGraphToView(true));
 
-  dom.graphSvg.addEventListener("pointerdown", (e) => {
+  const canvasPoint = (e: PointerEvent | WheelEvent) => {
+    const rect = dom.graphCanvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+
+  const setHovered = (id: number | null) => {
+    if (id === hoveredStarId) return;
+    hoveredStarId = id;
+    dom.graphCanvas.classList.toggle("is-over-star", id !== null);
+    scheduleGraphDraw();
+  };
+
+  dom.graphCanvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    if ((e.target as Element | null)?.closest(".graph-node")) return;
-    panState = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
-    dom.graphSvg.setPointerCapture(e.pointerId);
-    dom.graphSvg.classList.add("is-panning");
+    graphDrag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      orbiting: false,
+    };
+    dom.graphCanvas.setPointerCapture(e.pointerId);
   });
 
-  dom.graphSvg.addEventListener("pointermove", (e) => {
-    if (!panState || panState.pointerId !== e.pointerId) return;
-    const dx = e.clientX - panState.lastX;
-    const dy = e.clientY - panState.lastY;
-    panState.lastX = e.clientX;
-    panState.lastY = e.clientY;
-    state.graphTransform.tx += dx;
-    state.graphTransform.ty += dy;
-    applyGraphTransform();
+  dom.graphCanvas.addEventListener("pointermove", (e) => {
+    if (graphDrag && graphDrag.pointerId === e.pointerId) {
+      const moved = Math.hypot(e.clientX - graphDrag.startX, e.clientY - graphDrag.startY);
+      if (!graphDrag.orbiting && moved > GRAPH_DRAG_THRESHOLD_PX) {
+        graphDrag.orbiting = true;
+        dom.graphCanvas.classList.add("is-orbiting");
+        setHovered(null);
+      }
+      if (graphDrag.orbiting) {
+        const dx = e.clientX - graphDrag.lastX;
+        const dy = e.clientY - graphDrag.lastY;
+        graphEase = null;
+        graphCamera = {
+          ...graphCamera,
+          yaw: graphCamera.yaw + dx * 0.005,
+          pitch: Math.min(GRAPH_MAX_PITCH, Math.max(GRAPH_MIN_PITCH, graphCamera.pitch + dy * 0.004)),
+        };
+        scheduleGraphDraw();
+      }
+      graphDrag.lastX = e.clientX;
+      graphDrag.lastY = e.clientY;
+      return;
+    }
+    const { x, y } = canvasPoint(e);
+    setHovered(pickStar(graphPickTargets, x, y, GRAPH_PICK_REACH_PX));
   });
 
-  const endPan = (e: PointerEvent) => {
-    if (!panState || panState.pointerId !== e.pointerId) return;
-    panState = null;
-    dom.graphSvg.classList.remove("is-panning");
-    if (dom.graphSvg.hasPointerCapture(e.pointerId)) {
-      dom.graphSvg.releasePointerCapture(e.pointerId);
+  const endDrag = (e: PointerEvent, cancelled: boolean) => {
+    if (!graphDrag || graphDrag.pointerId !== e.pointerId) return;
+    const wasClick = !graphDrag.orbiting && !cancelled;
+    graphDrag = null;
+    dom.graphCanvas.classList.remove("is-orbiting");
+    if (dom.graphCanvas.hasPointerCapture(e.pointerId)) {
+      dom.graphCanvas.releasePointerCapture(e.pointerId);
+    }
+    if (!wasClick) return;
+    const { x, y } = canvasPoint(e);
+    const id = pickStar(graphPickTargets, x, y, GRAPH_PICK_REACH_PX);
+    if (id === null) return;
+    if (e.shiftKey) {
+      recentreGraph(id);
+    } else {
+      guardUnsaved(() => void openMemoryById(id));
     }
   };
-  dom.graphSvg.addEventListener("pointerup", endPan);
-  dom.graphSvg.addEventListener("pointercancel", endPan);
+  dom.graphCanvas.addEventListener("pointerup", (e) => endDrag(e, false));
+  dom.graphCanvas.addEventListener("pointercancel", (e) => endDrag(e, true));
+  dom.graphCanvas.addEventListener("pointerleave", () => {
+    if (!graphDrag) setHovered(null);
+  });
 
-  dom.graphSvg.addEventListener(
+  dom.graphCanvas.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      const rect = dom.graphSvg.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      zoomGraphAt(factor, sx, sy);
+      zoomGraph(e.deltaY < 0 ? 1.1 : 1 / 1.1, false);
     },
     { passive: false },
   );
+
+  // Keyboard access: a visually hidden list of node buttons; focus lights up the star.
+  const nodeId = (target: EventTarget | null): number | null => {
+    const raw = target instanceof HTMLElement ? target.dataset.id : undefined;
+    return raw === undefined ? null : Number(raw);
+  };
+  dom.graphNodes.addEventListener("focusin", (e) => {
+    focusedStarId = nodeId(e.target);
+    scheduleGraphDraw();
+  });
+  dom.graphNodes.addEventListener("focusout", () => {
+    focusedStarId = null;
+    scheduleGraphDraw();
+  });
+  dom.graphNodes.addEventListener("keydown", (e) => {
+    const id = nodeId(e.target);
+    if (id === null || e.key !== "Enter") return;
+    e.preventDefault();
+    if (e.shiftKey) {
+      recentreGraph(id);
+    } else {
+      guardUnsaved(() => void openMemoryById(id));
+    }
+  });
+  dom.graphNodes.addEventListener("click", (e) => {
+    const id = nodeId(e.target);
+    if (id !== null) guardUnsaved(() => void openMemoryById(id));
+  });
+
+  dom.graphSearch.addEventListener("input", () => {
+    searchHubId = null;
+    updateGraphMatches();
+    scheduleGraphDraw();
+  });
+  dom.graphSearch.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const first = graphMatches[0];
+      if (first === undefined) return;
+      searchHubId = first;
+      turnGraphToStar(first);
+    } else if (e.key === "Escape" && dom.graphSearch.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      dom.graphSearch.value = "";
+      searchHubId = null;
+      updateGraphMatches();
+      scheduleGraphDraw();
+    }
+  });
+
+  new ResizeObserver(() => {
+    if (state.graphOpen) scheduleGraphDraw();
+  }).observe(dom.graphCanvas);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.graphOpen) scheduleGraphDraw();
+  });
 }
 
 function wirePaletteEvents(): void {

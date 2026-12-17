@@ -8,7 +8,7 @@ mode: operate
 # Afterthought design: Calm single column
 
 ## Thesis
-One thing on screen: the note you are reading. Everything else is one keystroke away. What comes to mind sits right under the note as a short row of chips, so the product's one idea is visible without any chrome. Reference craft level: Things 3, Bear, iA Writer, Linear's settings pages. Modern sans only; no serif, no skeuomorphism, no glass, no gradients, no star fields.
+One thing on screen: the note you are reading. Everything else is one keystroke away. What comes to mind sits right under the note as a short row of chips, so the product's one idea is visible without any chrome. Reference craft level: Things 3, Bear, iA Writer, Linear's settings pages. Modern sans only; no serif, no skeuomorphism, no glass, no gradients, no star fields. The graph view is the one exception: it is a dark note galaxy (operator, 2026-12-17), specified under Graph view below.
 
 ## Layout
 - **Top bar** (52 px, no border, background = ground): left a drawer toggle (icon) and the word "Afterthought" (Geist 600, 15 px); centre a search trigger that looks like a quiet input ("Search or jump to..." + Ctrl+K), opening the existing palette; right a "New" button (accent fill) and a kebab menu (Import folder, Re-sync, Connect AI, Graph view).
@@ -19,7 +19,14 @@ One thing on screen: the note you are reading. Everything else is one keystroke 
   3. Body: 17 px, line-height 1.65, measure 62-70ch. Wikilinks in accent text colour with a 1px underline offset 3px.
   4. **Comes to mind**: heading "Comes to mind" (15 px, 600) then a wrapping row of chips. Chip = title (14 px, 500) + short reason after a dot ("used together 6x", "linked", "via Git co-change", "matches search"). Activation is the chip's tint strength (4 steps of the accent soft tint), not a bar. Hover shows a dismiss x; click opens the note (a use). Max 8 chips, "Show more" for the rest.
   5. **Connections**: a collapsed disclosure "Connections (3)" with the existing rows, Linked / Learned labels, unlink, and "Add link".
-- **Graph view**: kept as its own full-window view from the menu, restyled to this palette (nodes ink, learned edges accent, linked edges secondary).
+- **Graph view** (operator, 2026-12-17: a dark 3D note galaxy; it replaces the earlier ink-on-paper graph, so keep it): a full-window view from the menu, drawn on one canvas by `app/src/main.ts` with the math in `app/src/galaxy.ts`.
+  - Always dark, in light mode too, with its own fixed palette: ground #08080A, cream ink #EDE7DA, dim text #A29C91, gold dust #E2C58F, coral #FF7A5C for the open note. Grey nebula only, no purple.
+  - Centre: a thin wireframe globe under the title "Afterthought" in Instrument Serif italic, then "MEMORY GRAPH" and "N NOTES · M LINKS" in letterspaced Geist Mono caps.
+  - Notes are stars on 3 to 4 tilted orbit rings (4 above 36 notes), with bands of gold dust along the rings. The most-linked notes take the inner ring. The layout is seeded by note id, so it never shuffles.
+  - One hub (hovered, keyboard-focused, searched, the focus note in "Around this note", else the most-linked note) shoots warm rays to its linked notes and labels them; every other link is a faint line. A black card beside the hub shows its title and "N USES · M LINKS".
+  - Top: the scope control (Around this note / Most used) and the meta line at left, "Search notes" in the centre (/ focuses it, Enter turns the camera to the first match), zoom, Fit and Done at right. Footer: "Every note a node. Every link a line." over the key hints.
+  - Drag orbits, wheel zooms, click opens a note (a use), Shift+click recentres, F fits, Esc exits. Keyboard users reach every note through a visually hidden list of buttons; focusing one lights its star with a coral ring.
+  - Idle cost is zero: the canvas redraws only on drag, hover, wheel, resize, search or a 420 ms eased camera move, and never while hidden. The nebula and far stars are painted once per resize. Reduced motion makes camera moves instant.
 - **Empty state** (no notes): centred in the column, "Your memory is empty." (22 px, 600), one line of help, buttons Import folder (accent) and New memory.
 - Remove the sky entirely (delete `app/src/sky.ts` and `app/tests/sky.test.mjs`) and the right-hand Comes to mind panel.
 
@@ -29,10 +36,10 @@ Dark, "charcoal": ground #161514, surface #1F1E1C, hairline #2E2C29, ink #EDEAE4
 Theme the selection (accent soft tint), caret (accent), thin scrollbars (hairline thumb), and focus rings. No purple, no gradients, no shadows except one soft one on the palette and drawer overlay (0 12px 32px rgb(0 0 0 / 0.12)).
 
 ## Type
-Geist (already self-hosted in app/src/fonts.css) for everything; Geist Mono for numbers, counts and shortcuts. Remove the Instrument Serif @font-face rules and files from use (the files may stay on disk).
+Geist (already self-hosted in app/src/fonts.css) for everything; Geist Mono for numbers, counts and shortcuts. Instrument Serif italic is used only for the graph view's title; nothing else uses a serif.
 
 ## Motion (one authored moment)
-When a note opens, its Comes to mind chips slide up 6 px and fade in, staggered 30 ms, 240 ms, cubic-bezier(0.16, 1, 0.3, 1). A learned event pulses the matching chip's ring in the accent once (600 ms). Everything else is instant or a 120 ms colour fade. Reduced motion: no slide, no pulse. No animation loops at all, so idle CPU is 0.
+When a note opens, its Comes to mind chips slide up 6 px and fade in, staggered 30 ms, 240 ms, cubic-bezier(0.16, 1, 0.3, 1). A learned event pulses the matching chip's ring in the accent once (600 ms). Everything else is instant or a 120 ms colour fade. Reduced motion: no slide, no pulse. No animation loops at all, so idle CPU is 0. The graph view's eased camera moves stop when they arrive.
 
 ## Craft bar
 8 px spacing grid, radii 10 (inputs, buttons), 999 (chips), 14 (palette, drawer). Every control keyboard reachable with a visible focus ring. Loading (quiet skeleton lines in the column) and error states (one sentence + Retry) for note load and search.
