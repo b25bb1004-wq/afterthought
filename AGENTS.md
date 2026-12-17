@@ -16,7 +16,7 @@ Two co-CTOs build Afterthought (formerly Active Memory): Claude (plans the core,
 - Every shell command in the foreground, each under 10 minutes. Do not start background tasks; print mode ends when you go idle.
 - Do not edit files outside your task's list, and never edit `crates/amem-core` (ask in your report if the contract is missing something).
 - Code style: small functions, comments only for the why, errors propagated (no unwrap in non-test code paths a user can hit).
-- UI (app/): "Calm single column" (operator 2026-12-10), spec in `DESIGN.md` at the repo root (replaces Living constellation and Apple Liquid Glass). The graph view is the exception: a dark note galaxy by the operator's word on 2026-12-17 (`DESIGN.md`, Graph view); keep it dark and keep its idle CPU at zero. Light and dark from the OS setting, no purple, keyboard reachable, visible focus, text contrast at least 4.5:1, reduced motion and reduced transparency respected.
+- UI (app/): "Calm single column" (operator 2026-12-10), spec in `DESIGN.md` at the repo root (replaces Living constellation and Apple Liquid Glass). The graph view is the exception: a dark note galaxy by the operator's word on 2026-12-17 (`DESIGN.md`, Graph view); keep it dark, and keep its constant motion inside the limits `DESIGN.md` sets (30 frames a second at most, paused when hidden, still under reduced motion). Light and dark from the OS setting, no purple, keyboard reachable, visible focus, text contrast at least 4.5:1, reduced motion and reduced transparency respected.
 
 ## Shell (fixed commands; type them exactly as written, nothing else is allowed)
 - `tools/suit.cmd ping`: checks the toolchain.

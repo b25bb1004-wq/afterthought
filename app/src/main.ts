@@ -2288,9 +2288,10 @@ function trapFocusInContainer(container: HTMLElement, e: KeyboardEvent): void {
   }
 }
 
-/* Graph view: a dark note galaxy on one canvas. Nothing animates on its own: every
-   redraw comes from an event (drag, hover, wheel, resize, search) or a short camera ease,
-   so the view costs no CPU while idle. */
+/* Graph view: a dark note galaxy on one canvas. It moves constantly (operator, 2026-12-17):
+   the galaxy turns slowly, far stars twinkle and the hub glow breathes. To spare the battery
+   the loop runs at most 30 frames a second, pauses its turn while a star is hovered or
+   focused, stops while the view or window is hidden, and stays still under reduced motion. */
 
 const GRAPH_DEFAULT_CAMERA: Camera = { yaw: 0.55, pitch: 0.42, distance: 560, zoom: 1 };
 const GRAPH_MIN_ZOOM = 0.4;
@@ -2303,6 +2304,10 @@ const GRAPH_EASE_MS = 420;
 const GRAPH_MAX_LABELS = 16;
 const GRAPH_DUST_PER_RING = 1400;
 const GRAPH_GLOBE_RADIUS = 34;
+const GRAPH_FRAME_MS = 1000 / 30;
+/** About one full turn every three minutes. */
+const GRAPH_SPIN_RAD_PER_S = 0.035;
+const GRAPH_TWINKLES = 70;
 const G_INK = "237, 231, 218";
 const G_GOLD = "226, 197, 143";
 const G_CORAL = "#FF7A5C";
@@ -2310,6 +2315,15 @@ const G_CORAL = "#FF7A5C";
 interface GraphDust {
   pos: Vec3;
   alpha: number;
+  size: number;
+}
+
+interface Twinkle {
+  /** Position as a fraction of the view, so resizing keeps the pattern. */
+  fx: number;
+  fy: number;
+  phase: number;
+  speed: number;
   size: number;
 }
 
@@ -2337,6 +2351,23 @@ let graphViewport: Viewport = { width: 0, height: 0 };
 let graphBackground: HTMLCanvasElement | null = null;
 let graphPickTargets: PickTarget[] = [];
 let graphDrawPending = false;
+let graphLastFrame = 0;
+let graphCssSize: Viewport | null = null;
+let graphTitleBox: Box | null = null;
+let graphPointer: { x: number; y: number } | null = null;
+const graphLabelPool: HTMLSpanElement[] = [];
+let graphCardKey = "";
+let graphCardSize = { w: 0, h: 0 };
+const graphTwinkles: Twinkle[] = (() => {
+  const rand = seededRandom(77);
+  return Array.from({ length: GRAPH_TWINKLES }, () => ({
+    fx: rand(),
+    fy: rand(),
+    phase: rand() * Math.PI * 2,
+    speed: 0.6 + 1.6 * rand(),
+    size: rand() < 0.2 ? 1.8 : 1.2,
+  }));
+})();
 let graphEase: { from: Camera; to: Camera; start: number } | null = null;
 let graphDrag: GraphDrag | null = null;
 let hoveredStarId: number | null = null;
@@ -2443,7 +2474,11 @@ function paintGraphBackground(width: number, height: number): HTMLCanvasElement 
 
 /** Matches the canvas backing store to its CSS size; false while the view has no size. */
 function syncGraphCanvasSize(): boolean {
-  const rect = dom.graphCanvas.getBoundingClientRect();
+  if (!graphCssSize || graphCssSize.width < 2) {
+    const r = dom.graphCanvas.getBoundingClientRect();
+    graphCssSize = { width: r.width, height: r.height };
+  }
+  const rect = graphCssSize;
   if (rect.width < 2 || rect.height < 2) return false;
   const dpr = window.devicePixelRatio || 1;
   const w = Math.round(rect.width * dpr);
@@ -2463,9 +2498,25 @@ function scheduleGraphDraw(): void {
   requestAnimationFrame(drawGraphFrame);
 }
 
+function graphAnimates(): boolean {
+  return state.graphOpen && !dom.graphView.hidden && !document.hidden && motionOK();
+}
+
 function drawGraphFrame(now: number): void {
   graphDrawPending = false;
   if (!state.graphOpen || dom.graphView.hidden || document.hidden) return;
+  const animate = graphAnimates();
+  const busy = graphEase !== null || (graphDrag?.orbiting ?? false);
+  if (animate && !busy && now - graphLastFrame < GRAPH_FRAME_MS) {
+    scheduleGraphDraw();
+    return;
+  }
+  // Cap the step so a tab coming back from the background does not jump.
+  const dt = graphLastFrame > 0 ? Math.min(100, now - graphLastFrame) : 0;
+  graphLastFrame = now;
+  if (animate && !busy && hoveredStarId === null && focusedStarId === null) {
+    graphCamera = { ...graphCamera, yaw: graphCamera.yaw + (GRAPH_SPIN_RAD_PER_S * dt) / 1000 };
+  }
   if (graphEase) {
     const t = Math.min(1, Math.max(0, (now - graphEase.start) / GRAPH_EASE_MS));
     const k = 1 - Math.pow(1 - t, 3);
@@ -2482,7 +2533,19 @@ function drawGraphFrame(now: number): void {
       graphEase = null;
     }
   }
-  drawGalaxy();
+  drawGalaxy(now);
+  // Stars slide under a still pointer, so hover is re-checked on every frame.
+  if (graphPointer && !graphDrag) {
+    setHoveredStar(pickStar(graphPickTargets, graphPointer.x, graphPointer.y, GRAPH_PICK_REACH_PX));
+  }
+  if (animate) scheduleGraphDraw();
+}
+
+function setHoveredStar(id: number | null): void {
+  if (id === hoveredStarId) return;
+  hoveredStarId = id;
+  dom.graphCanvas.classList.toggle("is-over-star", id !== null);
+  scheduleGraphDraw();
 }
 
 /** A short eased camera move that then stops; instant under reduced motion. */
@@ -2523,7 +2586,7 @@ function activeHubId(): number | null {
   return defaultHubId(galaxy.layout);
 }
 
-function drawGalaxy(): void {
+function drawGalaxy(now: number): void {
   const ctx = dom.graphCanvas.getContext("2d");
   if (!ctx || !syncGraphCanvasSize() || !graphBackground) return;
   const dpr = dom.graphCanvas.width / graphViewport.width;
@@ -2531,6 +2594,14 @@ function drawGalaxy(): void {
   ctx.globalAlpha = 1;
   ctx.drawImage(graphBackground, 0, 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const t = now / 1000;
+  ctx.fillStyle = "#EDE7DA";
+  for (const tw of graphTwinkles) {
+    ctx.globalAlpha = 0.15 + 0.6 * (0.5 + 0.5 * Math.sin(t * tw.speed + tw.phase));
+    ctx.fillRect(tw.fx * graphViewport.width, tw.fy * graphViewport.height, tw.size, tw.size);
+  }
+  ctx.globalAlpha = 1;
 
   const scene = galaxy;
   if (!scene) {
@@ -2582,11 +2653,12 @@ function drawGalaxy(): void {
   ctx.stroke();
 
   if (hubPoint) {
-    const glow = ctx.createRadialGradient(hubPoint.x, hubPoint.y, 0, hubPoint.x, hubPoint.y, 34);
+    const glowR = 34 * (1 + 0.12 * Math.sin(t * 1.4));
+    const glow = ctx.createRadialGradient(hubPoint.x, hubPoint.y, 0, hubPoint.x, hubPoint.y, glowR);
     glow.addColorStop(0, "rgba(255, 244, 222, 0.35)");
     glow.addColorStop(1, "rgba(255, 244, 222, 0)");
     ctx.fillStyle = glow;
-    ctx.fillRect(hubPoint.x - 34, hubPoint.y - 34, 68, 68);
+    ctx.fillRect(hubPoint.x - glowR, hubPoint.y - glowR, glowR * 2, glowR * 2);
     ctx.lineWidth = 0.9;
     for (const other of neighbours) {
       const b = projected.get(other);
@@ -2678,26 +2750,35 @@ function placeGraphCard(hub: Projected, w: number, h: number, avoid: Box): Box {
 /** Neighbour labels and the hover card are DOM, so they use the app's fonts and stay crisp. */
 function placeGraphOverlays(projected: Map<number, Projected>, hub: number | null): void {
   const scene = galaxy;
-  const stage = dom.graphCanvas.getBoundingClientRect();
-  const t = dom.graphTitle.getBoundingClientRect();
-  const titleBox: Box = { x: t.left - stage.left, y: t.top - stage.top, w: t.width, h: t.height };
+  if (!graphTitleBox) {
+    const stage = dom.graphCanvas.getBoundingClientRect();
+    const r = dom.graphTitle.getBoundingClientRect();
+    graphTitleBox = { x: r.left - stage.left, y: r.top - stage.top, w: r.width, h: r.height };
+  }
+  const titleBox = graphTitleBox;
   const hubStar = scene && hub !== null ? scene.layout.byId.get(hub) : undefined;
   const hubPoint = hub !== null ? projected.get(hub) : undefined;
 
   let cardBox: Box | null = null;
   if (hubStar && hubPoint) {
-    dom.graphCardTitle.textContent = hubStar.title;
     const usesWord = hubStar.uses === 1 ? "use" : "uses";
     const linksWord = hubStar.degree === 1 ? "link" : "links";
-    dom.graphCardMeta.textContent = `${hubStar.uses} ${usesWord} · ${hubStar.degree} ${linksWord}`;
+    const meta = `${hubStar.uses} ${usesWord} · ${hubStar.degree} ${linksWord}`;
     dom.graphCard.hidden = false;
-    cardBox = placeGraphCard(hubPoint, dom.graphCard.offsetWidth, dom.graphCard.offsetHeight, titleBox);
+    // Measure the card only when its text changes, not on every frame.
+    if (graphCardKey !== hubStar.title + meta) {
+      graphCardKey = hubStar.title + meta;
+      dom.graphCardTitle.textContent = hubStar.title;
+      dom.graphCardMeta.textContent = meta;
+      graphCardSize = { w: dom.graphCard.offsetWidth, h: dom.graphCard.offsetHeight };
+    }
+    cardBox = placeGraphCard(hubPoint, graphCardSize.w, graphCardSize.h, titleBox);
     dom.graphCard.style.transform = `translate(${cardBox.x.toFixed(1)}px, ${cardBox.y.toFixed(1)}px)`;
   } else {
     dom.graphCard.hidden = true;
   }
 
-  const labels: HTMLSpanElement[] = [];
+  let used = 0;
   const taken: Box[] = cardBox ? [titleBox, cardBox] : [titleBox];
   if (scene && hub !== null) {
     const searching = dom.graphSearch.value.trim().length > 0;
@@ -2715,14 +2796,22 @@ function placeGraphOverlays(projected: Map<number, Projected>, hub: number | nul
       const box: Box = { x: p.x + 8, y: p.y - 7, w: Math.min(220, text.length * 6.6), h: 14 };
       if (taken.some((b) => boxesOverlap(b, box))) continue;
       taken.push(box);
-      const label = document.createElement("span");
-      label.className = searching ? "graph-label is-match" : "graph-label";
-      label.textContent = text;
+      // Reuse label elements across frames; only changed text and positions are written.
+      let label = graphLabelPool[used];
+      if (!label) {
+        label = document.createElement("span");
+        graphLabelPool.push(label);
+        dom.graphLabels.appendChild(label);
+      }
+      used += 1;
+      const cls = searching ? "graph-label is-match" : "graph-label";
+      if (label.className !== cls) label.className = cls;
+      if (label.textContent !== text) label.textContent = text;
       label.style.transform = `translate(${box.x.toFixed(1)}px, ${box.y.toFixed(1)}px)`;
-      labels.push(label);
+      label.hidden = false;
     }
   }
-  dom.graphLabels.replaceChildren(...labels);
+  for (let i = used; i < graphLabelPool.length; i += 1) graphLabelPool[i].hidden = true;
 }
 
 function fitGraphCamera(): Camera {
@@ -2839,6 +2928,7 @@ function renderGraph(): void {
     dom.graphNodes.replaceChildren();
     dom.graphHint.hidden = true;
     dom.graphTitle.hidden = true;
+    graphTitleBox = null;
     dom.graphEmpty.hidden = false;
     dom.graphMeta.textContent = "0 nodes";
     dom.graphCounts.textContent = "0 notes";
@@ -2848,6 +2938,7 @@ function renderGraph(): void {
 
   dom.graphHint.hidden = false;
   dom.graphTitle.hidden = false;
+  graphTitleBox = null;
   dom.graphEmpty.hidden = true;
   galaxy = buildGalaxyScene(data);
   updateGraphMatches();
@@ -3343,13 +3434,6 @@ function wireGraphEvents(): void {
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   };
 
-  const setHovered = (id: number | null) => {
-    if (id === hoveredStarId) return;
-    hoveredStarId = id;
-    dom.graphCanvas.classList.toggle("is-over-star", id !== null);
-    scheduleGraphDraw();
-  };
-
   dom.graphCanvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     graphDrag = {
@@ -3369,7 +3453,7 @@ function wireGraphEvents(): void {
       if (!graphDrag.orbiting && moved > GRAPH_DRAG_THRESHOLD_PX) {
         graphDrag.orbiting = true;
         dom.graphCanvas.classList.add("is-orbiting");
-        setHovered(null);
+        setHoveredStar(null);
       }
       if (graphDrag.orbiting) {
         const dx = e.clientX - graphDrag.lastX;
@@ -3387,7 +3471,8 @@ function wireGraphEvents(): void {
       return;
     }
     const { x, y } = canvasPoint(e);
-    setHovered(pickStar(graphPickTargets, x, y, GRAPH_PICK_REACH_PX));
+    graphPointer = { x, y };
+    setHoveredStar(pickStar(graphPickTargets, x, y, GRAPH_PICK_REACH_PX));
   });
 
   const endDrag = (e: PointerEvent, cancelled: boolean) => {
@@ -3411,7 +3496,8 @@ function wireGraphEvents(): void {
   dom.graphCanvas.addEventListener("pointerup", (e) => endDrag(e, false));
   dom.graphCanvas.addEventListener("pointercancel", (e) => endDrag(e, true));
   dom.graphCanvas.addEventListener("pointerleave", () => {
-    if (!graphDrag) setHovered(null);
+    graphPointer = null;
+    if (!graphDrag) setHoveredStar(null);
   });
 
   dom.graphCanvas.addEventListener(
@@ -3473,9 +3559,17 @@ function wireGraphEvents(): void {
     }
   });
 
-  new ResizeObserver(() => {
+  new ResizeObserver((entries) => {
+    const box = entries[entries.length - 1]?.contentRect;
+    if (box) graphCssSize = { width: box.width, height: box.height };
+    graphTitleBox = null;
     if (state.graphOpen) scheduleGraphDraw();
   }).observe(dom.graphCanvas);
+  window
+    .matchMedia("(prefers-reduced-motion: reduce)")
+    .addEventListener?.("change", () => {
+      if (state.graphOpen) scheduleGraphDraw();
+    });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.graphOpen) scheduleGraphDraw();
   });
